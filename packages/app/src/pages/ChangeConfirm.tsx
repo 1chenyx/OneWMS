@@ -34,6 +34,7 @@ export default function ChangeConfirm({
   onDismiss,
   onApply,
   nameOf,
+  applyDisabled = false,
 }: {
   text: string;
   report: ProposeResponse['report'] | undefined;
@@ -41,6 +42,7 @@ export default function ChangeConfirm({
   onDismiss: () => void;
   onApply: () => void;
   nameOf: (id: string) => string;
+  applyDisabled?: boolean;
 }) {
   const [open, setOpen] = useState(false);
   return (
@@ -56,7 +58,7 @@ export default function ChangeConfirm({
         <Button onClick={onDismiss} disabled={confirming}>
           撤销
         </Button>
-        <Button type="primary" loading={confirming} disabled={!report} onClick={onApply}>
+        <Button type="primary" loading={confirming} disabled={!report || applyDisabled} onClick={onApply}>
           生效
         </Button>
       </div>

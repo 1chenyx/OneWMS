@@ -1,6 +1,7 @@
 import type { WmsWorkspace } from '../wms.js';
 import type { OrderDirection } from '../state/order-state-machine.js';
 import type { OrderRecord } from '../views/order-view.js';
+import { moneyAmount } from '../state/price-policy.js';
 import { toListPage, type ListPage } from './page.js';
 
 /** 单据 + 明细行（联查 SKU 补编码/名称/单位 + 往来单位补编码/名称，组装不碰 SQL） */
@@ -31,6 +32,10 @@ export interface OrderWithLines extends OrderRecord {
     batchExpiryDate: string | null;
     /** 序列号。没有时不出现 */
     serials?: readonly string[];
+    /** 基本单位单价。没标价时不出现 */
+    unitPrice?: number;
+    /** 行金额（数量 × 单价，到分）。没标价时不出现 */
+    amount?: number;
   }[];
   /** 往来单位展示（M21）：null = 未关联 */
   partnerCode: string | null;
@@ -58,6 +63,9 @@ export function withOrderLines(ws: WmsWorkspace, order: OrderRecord): OrderWithL
       batchExpiryDate: line.batchExpiryDate ?? null,
       serialTracked: sku?.serialTracked === true,
       ...(line.serials && line.serials.length > 0 ? { serials: line.serials } : {}),
+      ...(typeof line.unitPrice === 'number'
+        ? { unitPrice: line.unitPrice, amount: moneyAmount(line.quantity, line.unitPrice) }
+        : {}),
     };
   });
   const partner = order.partnerId ? ws.partners.byId(order.partnerId) : undefined;

@@ -29,7 +29,7 @@ describe('导航不再单列导入导出', () => {
   it('档案和作业页还在，没有「导入导出」入口', () => {
     const items = NAV_CATEGORIES.flatMap((category) => category.items.map((item) => item.label));
     expect(items).not.toContain('导入导出');
-    expect(items).toEqual(expect.arrayContaining(['SKU 管理', '库位管理', '往来单位', '入库单', '出库单', '库存']));
+    expect(items).toEqual(expect.arrayContaining(['规格款', '货品档案', '库位管理', '往来单位', '入库单', '出库单', '库存']));
   });
 });
 
@@ -38,8 +38,8 @@ describe('SKU 表', () => {
 
   it('导出带状态和可见扩展列，导入只认档案列', () => {
     const table = buildSkuSheet([sku()], [{ key: 'spec', label: '规格' }]);
-    expect(table.headers).toEqual(['编码', '名称', '单位', '条码', '安全库存', '状态', '规格']);
-    expect(table.rows[0]).toEqual(['A-1', '螺丝', '个', '6901234567892', 50, '启用', 'M6']);
+    expect(table.headers).toEqual(['编码', '名称', '单位', '条码', '安全库存', '成本价', '售价', '状态', '规格']);
+    expect(table.rows[0]).toEqual(['A-1', '螺丝', '个', '6901234567892', 50, '', '', '启用', 'M6']);
     const parsed = parseSkuTable([table.headers, table.rows[0]!.map(String)], existing);
     expect(parsed[0]).toMatchObject({ action: 'update', skuCode: 'A-1', name: '螺丝', reorderPoint: 50 });
   });

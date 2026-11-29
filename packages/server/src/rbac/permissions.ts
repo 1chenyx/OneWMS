@@ -1,11 +1,14 @@
 /**
  * 权限对象与内置角色种子（module.rbac，见 docs/ROADMAP.md §3.4）。
  *
- * 四类权限对象（ROADMAP 定的口径）：
+ * 权限对象：
  *  - 页面          `page:{pageId}`
  *  - 工具读 / 写    `tool.read:{toolId}` / `tool.write:{toolId}`
- *  - 慢通道        `config.propose` / `config.confirm`
+ *  - 仓库配置      `config.propose` / `config.confirm`
+ *  - 对接配置      `integration.propose` / `integration.confirm`
  *  - 报表导出      `report.export:{reportId}`
+ *
+ * 对接和仓库配置互不包含。`config.propose` 改不了对接，`integration.propose` 也改不了字段和流程。
  *
  * 角色持有的是一串**授权模式**，模式里可以用 `*`（贪婪通配，可跨段）。
  * `*` 单独一条 = 全部权限。判定只做字符串匹配，不查表：新增页面/工具不需要改这里。
@@ -17,6 +20,8 @@ export const PERMISSION_KINDS = [
   'tool.write',
   'config.propose',
   'config.confirm',
+  'integration.propose',
+  'integration.confirm',
   'report.export',
 ] as const;
 
@@ -81,13 +86,13 @@ export const BUILTIN_ROLES: readonly RoleSeed[] = [
   {
     id: 'role.manager',
     name: '仓库经理',
-    description: '全部操作，含配置慢通道的提案与确认',
+    description: '全部操作，含仓库配置和对接配置的提案与确认',
     grants: ['*'],
   },
   {
     id: 'role.keeper',
     name: '仓管员',
-    description: '单据与库存全操作，不含配置确认',
+    description: '单据与库存全操作，可以提议仓库配置，但不能确认，也不能改对接',
     grants: ['page:*', 'tool.read:*', 'tool.write:*', 'config.propose', 'report.export:*'],
   },
   {

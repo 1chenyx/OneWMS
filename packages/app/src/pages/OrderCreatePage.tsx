@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { orderNumberPlace } from '@one/wms/numbering';
 import { MinusCircleOutlined, PlusOutlined } from '@ant-design/icons';
-import { App as AntApp, Button, Card, Input, Segmented, Select, Table, Typography } from 'antd';
+import { App as AntApp, Button, Card, Input, InputNumber, Segmented, Select, Table, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { ApiError, skuLabel } from '../api/client';
 import type { InventoryBucketRow, InventoryRow, Location, Sku } from '../api/client';
@@ -17,7 +17,7 @@ import {
 import PageHeader from '../components/PageHeader';
 import { useDraftNumber } from '../components/use-seeded-code';
 import ScanInput from '../components/ScanInput';
-import { fmtQty } from '../lib/format';
+import { catalogUnitPrice, fmtMoney, fmtQty, lineAmount, orderAmount } from '../lib/format';
 import { findScanTarget, parseQtyText } from '../lib/scan';
 import { monoCell, numCell } from '../components/table-style';
 import { readAllocation } from './use-outbound-rules';
@@ -44,6 +44,8 @@ interface LineDraft {
   batchNo: string;
   batchExpiryDate: string;
   serialsText: string;
+  /** 基本单位单价。null = 这行不标价（明确不让服务端再带默认价） */
+  unitPrice: number | null;
 }
 
 function blankLine(): LineDraft {
@@ -56,6 +58,7 @@ function blankLine(): LineDraft {
     batchNo: '',
     batchExpiryDate: '',
     serialsText: '',
+    unitPrice: null,
   };
 }
 
@@ -103,9 +106,10 @@ function withScan(
   lines: LineDraft[],
   skuCode: string,
   defaultUnit = '',
+  unitPrice?: number | null,
 ): { lines: LineDraft[]; key: string } {
   // 同货同录入单位才并一行：扫箱码累计箱数，扫瓶码（基本码）另起按基本单位的行——
-  // 混着算会把一瓶算成一箱
+  // 混着算会把一瓶算成一箱。已经在单上的行只加数量，不改单价。
   const found = lines.findIndex((line) => line.skuCode === skuCode && line.unit === defaultUnit);
   if (found >= 0) {
     const key = lines[found]!.key;
@@ -116,15 +120,18 @@ function withScan(
       ),
     };
   }
+  const price = unitPrice === undefined ? {} : { unitPrice };
   const empty = lines.findIndex((line) => !line.skuCode.trim());
   if (empty >= 0) {
     const key = lines[empty]!.key;
     return {
       key,
-      lines: lines.map((line, index) => (index === empty ? { ...line, skuCode, quantity: 1, unit: defaultUnit } : line)),
+      lines: lines.map((line, index) =>
+        index === empty ? { ...line, skuCode, quantity: 1, unit: defaultUnit, ...price } : line,
+      ),
     };
   }
-  const added = { ...blankLine(), skuCode, quantity: 1, unit: defaultUnit };
+  const added = { ...blankLine(), skuCode, quantity: 1, unit: defaultUnit, ...price };
   return { key: added.key, lines: [...lines, added] };
 }
 
@@ -157,6 +164,7 @@ export default function OrderCreatePage({
   const modules = snapshot.data?.modules;
   const asnOn = modules?.['module.asn']?.enabled === true;
   const serialOn = modules?.['module.serial']?.enabled === true;
+  const priceOn = modules?.['module.price']?.enabled === true;
   const reservationOn = modules?.['module.reservation']?.enabled === true;
   const wmsSettings = modules?.['core.wms']?.settings;
   const warehouseAllocation = readAllocation(wmsSettings);
@@ -172,6 +180,14 @@ export default function OrderCreatePage({
     ...locationRows.map((loc) => ({ value: loc.locationCode, label: `${loc.locationCode} · ${loc.name}` })),
   ];
   const kept = lines.filter((line) => line.skuCode);
+  const amountTotal = priceOn
+    ? orderAmount(
+        kept.map((line) => ({
+          quantity: baseQuantity(line, skuRows.find((item) => item.skuCode === line.skuCode)),
+          unitPrice: line.unitPrice,
+        })),
+      )
+    : null;
   const problems = collectProblems({
     lines: kept,
     skus: skuRows,
@@ -197,7 +213,12 @@ export default function OrderCreatePage({
     const defaultUnit = target.unit !== '' ? target.unit : recallUnit(direction, sku.skuCode, sku);
     setLines((prev) => {
       // 新扫入的行带上这次扫出（或上次用过）的录入单位；已在本单且同单位的行只加数量
-      const next = withScan(prev, sku.skuCode, defaultUnit);
+      const next = withScan(
+        prev,
+        sku.skuCode,
+        defaultUnit,
+        priceOn ? catalogUnitPrice(sku, direction) : undefined,
+      );
       setFocusKey(next.key);
       // 数量变了（+1 / 新行）：数量框文本跟着刷新成「数量+单位」
       const line = next.lines.find((l) => l.key === next.key);
@@ -217,7 +238,7 @@ export default function OrderCreatePage({
     const orderNo = orderNoDraft.value.trim();
     const body = {
       direction,
-      lines: kept.map((line) => toPayloadLine(line, direction, serialOn)),
+      lines: kept.map((line) => toPayloadLine(line, direction, serialOn, priceOn)),
       ...(orderNo ? { orderNo } : {}),
       ...(partnerCode ? { partnerCode } : {}),
       ...(note.trim() ? { note: note.trim() } : {}),
@@ -247,7 +268,11 @@ export default function OrderCreatePage({
             // 换商品：带上这个货上次用的录入单位（记过的、且新货上还有效），没有就回基本单位
             const nextSku = skuRows.find((item) => item.skuCode === value);
             const unit = recallUnit(direction, value, nextSku);
-            patchLine(setLines, line.key, { skuCode: value, unit });
+            patchLine(setLines, line.key, {
+              skuCode: value,
+              unit,
+              ...(priceOn ? { unitPrice: catalogUnitPrice(nextSku, direction) } : {}),
+            });
             setQtyTexts((texts) => ({ ...texts, [line.key]: '' }));
             setFocusKey(line.key);
           }}
@@ -414,6 +439,45 @@ export default function OrderCreatePage({
           } satisfies ColumnsType<LineDraft>[number],
         ]
       : []),
+    ...(priceOn
+      ? [
+          {
+            title: '单价',
+            onCell: numCell,
+            render: (_value: unknown, line: LineDraft) => (
+              <div>
+                <InputNumber
+                  aria-label="单价"
+                  min={0}
+                  max={1_000_000_000}
+                  precision={4}
+                  style={{ width: 120 }}
+                  placeholder="不标价"
+                  value={line.unitPrice}
+                  onChange={(value) =>
+                    patchLine(setLines, line.key, { unitPrice: typeof value === 'number' ? value : null })
+                  }
+                />
+                <div>
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    按基本单位
+                  </Typography.Text>
+                </div>
+              </div>
+            ),
+          } satisfies ColumnsType<LineDraft>[number],
+          {
+            title: '金额',
+            align: 'right' as const,
+            onCell: numCell,
+            render: (_value: unknown, line: LineDraft) => {
+              const sku = skuRows.find((item) => item.skuCode === line.skuCode);
+              const amount = lineAmount(baseQuantity(line, sku), line.unitPrice);
+              return amount == null ? <Typography.Text type="secondary">—</Typography.Text> : fmtMoney(amount);
+            },
+          } satisfies ColumnsType<LineDraft>[number],
+        ]
+      : []),
     {
       title: '',
       width: 48,
@@ -565,6 +629,14 @@ export default function OrderCreatePage({
             sticky
             onRow={(line) => ({ onClick: () => line.skuCode && setFocusKey(line.key) })}
           />
+          {priceOn ? (
+            <div style={{ marginTop: 12, textAlign: 'right' }}>
+              金额合计：{amountTotal == null ? '—' : fmtMoney(amountTotal)}
+              <Typography.Text type="secondary" style={{ marginLeft: 8, fontSize: 12 }}>
+                单价按基本单位，金额 = 基本数量 × 单价
+              </Typography.Text>
+            </div>
+          ) : null}
           {!inbound && focused ? (
             <StockBuckets
               line={focused}
@@ -785,7 +857,7 @@ function patchLine(
   setLines((prev) => prev.map((line) => (line.key === key ? { ...line, ...patch } : line)));
 }
 
-function toPayloadLine(line: LineDraft, direction: Direction, serialOn: boolean) {
+function toPayloadLine(line: LineDraft, direction: Direction, serialOn: boolean, priceOn: boolean) {
   const serials = splitSerials(line.serialsText);
   return {
     skuCode: line.skuCode,
@@ -796,6 +868,8 @@ function toPayloadLine(line: LineDraft, direction: Direction, serialOn: boolean)
     ...(line.batchNo.trim() ? { batchNo: line.batchNo.trim() } : {}),
     ...(direction === 'in' && line.batchExpiryDate.trim() ? { batchExpiryDate: line.batchExpiryDate.trim() } : {}),
     ...(serialOn && serials.length > 0 ? { serials } : {}),
+    // 模块开着时总是带上单价：数字是快照，null 表示这行不标价，不再让服务端用档案价补。
+    ...(priceOn ? { unitPrice: line.unitPrice } : {}),
   };
 }
 

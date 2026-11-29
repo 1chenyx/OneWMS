@@ -37,6 +37,7 @@ const snapshot = {
   modules: {
     'module.wave': { enabled: false },
     'module.picking': { enabled: false },
+    'module.price': { enabled: true, version: '0.1.0' },
   },
   roles: {},
 } as unknown as ProfileSnapshot;
@@ -114,6 +115,9 @@ vi.mock('../src/api/hooks', () => ({
         { skuCode: 'BIG-1', name: '大货', unit: null, quantity: 40, available: 35, held: 5, reserved: 0 },
       ],
       holds: [{ id: 'h-1', skuCode: 'GAP-1', name: '缺货件', quantity: 5, reason: '质检隔离', createdAt: '2026-11-13T01:00:00.000Z' }],
+      stockValue: 100,
+      todayInboundAmount: 20,
+      todayOutboundAmount: 8,
     },
   }),
   useDashboardActivity: () => ({
@@ -188,6 +192,10 @@ afterEach(() => {
   cleanup();
 });
 
+function statisticText(title: string): string {
+  return screen.getByText(title).closest('.ant-statistic')?.textContent ?? '';
+}
+
 describe('运营看板', () => {
   it('四区分开：库存、作业、进出、异常', () => {
     render(wrap(<DashboardPage />));
@@ -206,6 +214,9 @@ describe('运营看板', () => {
     expect(screen.getByText('质检隔离')).toBeInTheDocument();
     expect(screen.getAllByText('A-01').length).toBeGreaterThan(0);
     expect(screen.getByRole('img', { name: '出入库流量趋势图' })).toBeInTheDocument();
+    expect(statisticText('库存金额')).toContain('100.00');
+    expect(statisticText('今日入库金额')).toContain('20.00');
+    expect(statisticText('今日出库金额')).toContain('8.00');
 
     expect(screen.getByRole('button', { name: '在途入库 3' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '拣货中 2' })).toBeInTheDocument();

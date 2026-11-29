@@ -388,4 +388,71 @@ describe('映射', () => {
     expect(mapped.ok).toBe(false);
     if (!mapped.ok) expect(mapped.code).toBe('MAP_NUMBER');
   });
+
+  it('成本价、售价和单价可以映射，0 有效，负数拒绝', () => {
+    const priced = clone(jiancang);
+    priced.routes[0].mapping.lines.item.push({ to: 'unitPrice', from: { op: 'number', path: 'price' } });
+    priced.routes[1].mapping.lines = {
+      to: 'lines',
+      from: 'lines',
+      item: [
+        { to: 'sku', from: { op: 'path', path: 'skuCode' } },
+        { to: 'price', from: { op: 'path', path: 'unitPrice' } },
+        { to: 'money', from: { op: 'path', path: 'amount' } },
+      ],
+    };
+    const settings = accept({ connectors: { jiancang: priced } });
+    const inbound = applyMapping(
+      routeNamed(settings, 'jiancang', 'sales-in'),
+      { ...salesOrder, lines: [{ itemCode: 'A1', qty: '2', price: '1.25' }] },
+      codes,
+    );
+    expect(inbound.ok).toBe(true);
+    if (inbound.ok) {
+      expect(inbound.value.lines).toEqual([
+        { skuCode: 'SKU-00001', quantity: 2, unitPrice: 1.25, locationCode: 'DEFAULT' },
+      ]);
+    }
+    const negative = applyMapping(
+      routeNamed(settings, 'jiancang', 'sales-in'),
+      { ...salesOrder, lines: [{ itemCode: 'A1', qty: '2', price: -1 }] },
+      codes,
+    );
+    expect(negative.ok).toBe(false);
+    if (!negative.ok) expect(negative.code).toBe('MAP_NUMBER');
+
+    const outbound = applyMapping(
+      routeNamed(settings, 'jiancang', 'ship-out'),
+      {
+        ...shippedSnapshot,
+        lines: [{ skuCode: 'SKU-00001', quantity: 2, locationCode: 'DEFAULT', unitPrice: 1.25, amount: 2.5 }],
+      },
+      codes,
+    );
+    expect(outbound.ok).toBe(true);
+    if (outbound.ok) expect(outbound.value.lines).toEqual([{ sku: 'SKU-00001', price: 1.25, money: 2.5 }]);
+
+    const sku = orderInbound('sku-src');
+    sku.routes = [
+      {
+        id: 'sku-in',
+        enabled: true,
+        direction: 'in',
+        inbound: { mode: 'webhook', itemsPath: '' },
+        canonical: 'sku.create',
+        idempotency: { externalIdPath: 'code' },
+        mapping: {
+          fields: [
+            { to: 'skuCode', from: { op: 'path', path: 'code' } },
+            { to: 'name', from: { op: 'path', path: 'name' } },
+            { to: 'costPrice', from: { op: 'number', path: 'cost' } },
+            { to: 'salePrice', from: { op: 'number', path: 'sale' } },
+          ],
+        },
+      },
+    ];
+    const skuSettings = accept({ connectors: { 'sku-src': sku }, writers: { sku: 'sku-src' } });
+    const created = applyMapping(routeNamed(skuSettings, 'sku-src', 'sku-in'), { code: 'A1', name: '螺丝', cost: 0, sale: '2.5' }, codes);
+    expect(created).toEqual({ ok: true, value: { skuCode: 'A1', name: '螺丝', costPrice: 0, salePrice: 2.5 } });
+  });
 });

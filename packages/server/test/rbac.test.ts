@@ -151,7 +151,7 @@ const grantsOf = (roleId: string): readonly string[] =>
 
 describe('permissions：授权模式的合法性与通配语义', () => {
   it('isValidGrant：四类权限对象与 * 合法，越界写法一律不合法', () => {
-    for (const ok of ['*', 'page:users', 'page:*', 'tool.read:wms.sku.query', 'tool.write:wms.picking.*', 'config.propose', 'config.confirm', 'report.export:*']) {
+    for (const ok of ['*', 'page:users', 'page:*', 'tool.read:wms.sku.query', 'tool.write:wms.picking.*', 'config.propose', 'config.confirm', 'integration.propose', 'integration.confirm', 'report.export:*']) {
       expect(isValidGrant(ok), ok).toBe(true);
     }
     for (const bad of ['', 'Page:Users', 'page:', '.page', 'page:users 空格', 'a'.repeat(121), '1abc', 'page:中文']) {
@@ -222,6 +222,9 @@ describe('permissions：授权模式的合法性与通配语义', () => {
       expect(hasPermission(grantsOf(roleId), 'config.confirm'), roleId).toBe(false);
     }
     expect(hasPermission(grantsOf('role.keeper'), 'config.propose')).toBe(true);
+    expect(hasPermission(grantsOf('role.keeper'), 'integration.propose')).toBe(false);
+    expect(hasPermission(grantsOf('role.keeper'), 'integration.confirm')).toBe(false);
+    expect(hasPermission(grantsOf('role.manager'), 'integration.confirm')).toBe(true);
     expect(hasPermission(grantsOf('role.worker'), 'config.propose')).toBe(false);
 
     // page:* 覆盖用户页：仓管员与审计能看用户列表，库工不能
@@ -549,7 +552,7 @@ describe('auth-middleware：放行清单与权限点名（纯函数面）', () =
       '/api/connection',
       '/api/connection/mode',
       '/api/sync/hello',
-      '/api/integrations/webhook',
+      '/api/integrations/demo/in',
       '/api/auth/status',
       '/api/auth/login',
       '/api/auth/bootstrap',
@@ -564,6 +567,9 @@ describe('auth-middleware：放行清单与权限点名（纯函数面）', () =
       '/api/auth/me',
       '/api/auth/logout',
       '/api/auth/roles',
+      '/api/integrations/webhook',
+      '/api/integrations/check',
+      '/api/integrations/secrets',
       '/api/tools/wms.sku.query/invoke',
       '/api/healthx',
       '/api/syncx/hello',
@@ -594,21 +600,34 @@ describe('auth-middleware：放行清单与权限点名（纯函数面）', () =
     expect(requiredPermission('GET', '/api/auth/users', c)).toBe('page:users');
     expect(requiredPermission('POST', '/api/auth/users', c)).toBe('page:users');
     expect(requiredPermission('PATCH', '/api/auth/roles/role.worker', c)).toBe('page:users');
-    expect(requiredPermission('POST', '/api/proposals/p1/confirm', c)).toBe('config.confirm');
-    expect(requiredPermission('POST', '/api/proposals/p1/reject', c)).toBe('config.confirm');
-    // 非 POST 的慢通道端点只要登录
+    // 提案和拍板看补丁内容，在路由里分仓库配置和对接配置
+    expect(requiredPermission('POST', '/api/proposals/p1/confirm', c)).toBeNull();
+    expect(requiredPermission('POST', '/api/proposals/p1/reject', c)).toBeNull();
     expect(requiredPermission('GET', '/api/proposals', c)).toBeNull();
     expect(requiredPermission('GET', '/api/proposals/p1', c)).toBeNull();
     expect(requiredPermission('GET', '/api/profile/snapshot', c)).toBeNull();
-    // 提案入口在 profile 路由下：POST /api/profile/propose 要 config.propose
-    expect(requiredPermission('POST', '/api/profile/propose', c)).toBe('config.propose');
+    expect(requiredPermission('POST', '/api/profile/propose', c)).toBeNull();
+    expect(requiredPermission('POST', '/api/integrations/check', c)).toBe('integration.propose');
+    expect(requiredPermission('PUT', '/api/integrations/secrets', c)).toBe('integration.propose');
+    expect(requiredPermission('DELETE', '/api/integrations/secrets', c)).toBe('integration.propose');
+    expect(requiredPermission('POST', '/api/tools/profile.propose/invoke', c)).toBe('config.propose');
+    expect(requiredPermission('POST', '/api/tools/integration.propose/invoke', c)).toBe('integration.propose');
+    expect(requiredPermission('POST', '/api/tools/integration.code.bind/confirm', c)).toBe('integration.propose');
+    expect(requiredPermission('POST', '/api/tools/integration.code.unbind/invoke', c)).toBe('integration.propose');
   });
 
   it('requiredPermission：工具端点按工具声明给 tool.read / tool.write，不在总线上则不点名', () => {
     setup();
     const c = ctx!;
     const tools = c.ws.tools.list();
-    const write = tools.find((tool) => tool.permission === 'write');
+    const write = tools.find(
+      (tool) =>
+        tool.permission === 'write' &&
+        tool.id !== 'profile.propose' &&
+        tool.id !== 'integration.propose' &&
+        tool.id !== 'integration.code.bind' &&
+        tool.id !== 'integration.code.unbind',
+    );
     const read = tools.find((tool) => tool.permission !== 'write');
     expect(write).toBeDefined();
     expect(read).toBeDefined();
@@ -627,6 +646,24 @@ describe('authGuard：默认停用 = 零影响（这条最重要）', () => {
     expect(modules['module.rbac']).toBeDefined();
     expect(modules['module.rbac']?.enabled).toBe(false);
     expect(rbacEnabled(ctx!)).toBe(false);
+  });
+
+  it('平台已经验过会话时，本机账号闸门让路', async () => {
+    process.env.ONE_TRUST_ACTOR_HEADER = '1';
+    try {
+      const app = setup();
+      setRbacEnabled(ctx!);
+      expect(rbacEnabled(ctx!)).toBe(true);
+      const snapshot = await app.request('/api/profile/snapshot');
+      expect(snapshot.status).toBe(200);
+      const proposed = await post(app, '/api/profile/propose', {
+        patch: [{ op: 'replace', path: '/modules/module.putaway/enabled', value: false }],
+        note: '平台上仍可改配置',
+      });
+      expect(proposed.status).toBe(201);
+    } finally {
+      delete process.env.ONE_TRUST_ACTOR_HEADER;
+    }
   });
 
   it('停用时业务端点无令牌照常 200，行为和从前完全一致', async () => {
@@ -851,6 +888,106 @@ describe('authGuard：启用后才拦', () => {
     expect((await app.request('/api/profile/snapshot')).status).toBe(200);
     // 用户档案保留不删
     expect((await jsonOf<{ enabled: boolean }>(await app.request('/api/auth/status'))).enabled).toBe(false);
+  });
+});
+
+describe('对接配置权限和仓库配置分开', () => {
+  const integrationPatch: PatchOp[] = [
+    { op: 'add', path: '/modules/module.integration', value: { enabled: false, settings: {} } },
+  ];
+  const mixedPatch: PatchOp[] = [
+    ...integrationPatch,
+    { op: 'replace', path: '/modules/module.putaway/enabled', value: false },
+  ];
+
+  it('停用 rbac 时对接提议仍可提交，混在一次里的补丁仍拒绝', async () => {
+    const app = setup();
+    const mixed = await post(app, '/api/profile/propose', { patch: mixedPatch, note: '混着写' });
+    expect(mixed.status).toBe(400);
+    expect((await jsonOf<{ code: string }>(mixed)).code).toBe('INTEGRATION_SCOPE');
+    expect(ctx!.ws.profile.listPending()).toHaveLength(0);
+
+    const proposed = await post(app, '/api/profile/propose', { patch: integrationPatch, note: '单人装对接' });
+    expect(proposed.status).toBe(201);
+    const { proposalId } = await jsonOf<{ proposalId: string }>(proposed);
+    const confirmed = await post(app, `/api/proposals/${proposalId}/confirm`, {});
+    expect(confirmed.status).toBe(200);
+    expect(ctx!.ws.profile.getSnapshot().modules['module.integration']?.enabled).toBe(false);
+  });
+
+  it('仓管员改不了对接，经理可以提议并确认', async () => {
+    const app = setup();
+    const keeper = await enabledWithUsers(app, 'role.keeper');
+
+    const byKeeper = await post(
+      app,
+      '/api/profile/propose',
+      { patch: integrationPatch, note: '仓管员想改对接' },
+      withToken(keeper.other),
+    );
+    expect(byKeeper.status).toBe(403);
+    expect((await jsonOf<{ code: string; message: string }>(byKeeper)).message).toContain('integration.propose');
+
+    const byManager = await post(
+      app,
+      '/api/profile/propose',
+      { patch: integrationPatch, note: '经理装对接' },
+      withToken(keeper.manager),
+    );
+    expect(byManager.status).toBe(201);
+    const { proposalId } = await jsonOf<{ proposalId: string }>(byManager);
+
+    const confirmKeeper = await post(app, `/api/proposals/${proposalId}/confirm`, {}, withToken(keeper.other));
+    expect(confirmKeeper.status).toBe(403);
+    expect((await jsonOf<{ message: string }>(confirmKeeper)).message).toContain('integration.confirm');
+    expect(ctx!.ws.profile.getSnapshot().modules['module.integration']).toBeUndefined();
+
+    const confirmManager = await post(app, `/api/proposals/${proposalId}/confirm`, {}, withToken(keeper.manager));
+    expect(confirmManager.status).toBe(200);
+    expect(ctx!.ws.profile.getSnapshot().modules['module.integration']?.enabled).toBe(false);
+  });
+
+  it('仓库配置和对接写在同一次变更里会被拒绝', async () => {
+    const app = setup();
+    const keeper = await enabledWithUsers(app, 'role.keeper');
+    const mixed = await post(
+      app,
+      '/api/profile/propose',
+      { patch: mixedPatch, note: '一次改两块' },
+      withToken(keeper.manager),
+    );
+    expect(mixed.status).toBe(400);
+    expect((await jsonOf<{ code: string }>(mixed)).code).toBe('INTEGRATION_SCOPE');
+    expect(ctx!.ws.profile.listPending()).toHaveLength(0);
+  });
+
+  it('密钥要对接配置权限；外部 webhook 不登录也能打到', async () => {
+    const app = setup();
+    const keeper = await enabledWithUsers(app, 'role.keeper');
+    const secret = { connectorId: 'demo', name: 'token', value: 'secret' };
+
+    const denied = await app.request('/api/integrations/secrets', {
+      method: 'PUT',
+      headers: withToken(keeper.other),
+      body: JSON.stringify(secret),
+    });
+    expect(denied.status).toBe(403);
+    expect((await jsonOf<{ message: string }>(denied)).message).toContain('integration.propose');
+
+    const allowed = await app.request('/api/integrations/secrets', {
+      method: 'PUT',
+      headers: withToken(keeper.manager),
+      body: JSON.stringify(secret),
+    });
+    expect(allowed.status).toBe(200);
+
+    const webhook = await app.request('/api/integrations/demo/in', {
+      method: 'POST',
+      headers: json,
+      body: '{}',
+    });
+    expect(webhook.status).not.toBe(401);
+    expect(webhook.status).toBe(404);
   });
 });
 

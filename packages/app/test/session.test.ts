@@ -140,6 +140,7 @@ describe('sessionCan / canVisitPage：rbac 停用即全放行', () => {
     expect(canVisitPage('users')).toBe(true);
     expect(sessionCan('tool.write:wms.outbound.confirm')).toBe(true);
     expect(sessionCan('config.confirm')).toBe(true);
+    expect(sessionCan('integration.confirm')).toBe(true);
     expect(sessionCan('report.export:inventory')).toBe(true);
   });
 });

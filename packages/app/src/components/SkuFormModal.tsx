@@ -1,29 +1,22 @@
 import { useEffect, useMemo, useState } from 'react';
 import { App as AntApp, AutoComplete, Form, Input, InputNumber, Modal, Select, Space, Switch, Typography } from 'antd';
+import type { ReactNode } from 'react';
 import type { FieldExtension } from '@one/core';
 import { useCreateSku, useNextNumber, useProducts, useProfileSnapshot, useUpdateSku } from '../api/hooks';
 import { ApiError } from '../api/client';
 import type { Sku, SkuPackage } from '../api/client';
 import { filledCode, useSeededField } from './use-seeded-code';
 import PackageLadder, { BASE_UNIT_PRESETS, ladderToPackages, packagesToLadder } from './package-ladder';
-import { fmtUnitWithPackages } from '../lib/format';
+import { fmtPrice, fmtUnitWithPackages } from '../lib/format';
 
 /**
- * SKU 表单（动态表单，Profile 消费闭环的输入侧）——新建 / 编辑同一份：
- * 固定字段（编码/名称/所属商品+规格/条码/单位与包装/安全库存）+ 可见扩展字段按 type 映射控件，
- * 隐藏字段连输入项都不出现（软删除的界面投影）。
+ * 货品编辑。新建和编辑同一份，按填写顺序分段，不再把说明写进每个标签：
+ * 身份 → 规格款（决定单位跟谁）→ 计量 → 扫码和库存 → 价格 → 扩展字段。
  *
- * 编辑态（传入 sku）：skuCode 是业务键禁用（历史单据/流水按它引用）；
- * 扩展字段整体替换（wms.sku.update 语义），所以未填的扩展字段会被清掉——
- * 打开时按 sku.extData 回填，用户看到的是「改后结果」而不是「差异」。
- *
- * 多规格：选了商品才出现规格组合下拉（维度来自商品的 specDims）；没选商品
- * 就一个字段都不下发（工具语义「两者都不传 = 不挂 / 不改挂」，不能取消挂靠）。
- *
- * 单位与包装：挂在商品下的 SKU 默认继承商品的默认值（只读展示，改去商品上改），
- * 打开「单独设置」才露出编辑——阶梯式录入（1 箱 = 4 包，系统累乘）。
- * 关掉开关 = 恢复跟随商品（清掉自己单独设置过的值）。独立 SKU 没有可继承的
- * 来源，直接编辑。
+ * 编辑态 skuCode 留在禁用的「SKU 编码」输入里，单据和库存按它引用，不能改。
+ * 扩展字段整体替换，打开时按 extData 回填，看到的是改后结果。
+ * 没选规格款不下发挂靠。挂了的不能取消挂靠。
+ * 挂了规格款默认跟随它的单位和包装；「单独设置」才改这一条。关掉开关恢复跟随。
  */
 export default function SkuFormModal({
   open,
@@ -39,6 +32,7 @@ export default function SkuFormModal({
   const [form] = Form.useForm();
   const snapshot = useProfileSnapshot();
   const serialOn = snapshot.data?.modules['module.serial']?.enabled === true;
+  const priceOn = snapshot.data?.modules['module.price']?.enabled === true;
   const create = useCreateSku();
   const update = useUpdateSku();
   const editing = sku != null;
@@ -52,6 +46,8 @@ export default function SkuFormModal({
   const codeValue = Form.useWatch('skuCode', form) as string | undefined;
   // 基本单位实时值：包装换算的分母，提示文案跟着变
   const unitValue = (Form.useWatch('unit', form) as string | undefined)?.trim();
+  const costValue = Form.useWatch('costPrice', form) as number | undefined;
+  const saleValue = Form.useWatch('salePrice', form) as number | undefined;
   // 阶梯实时值：useWatch 首帧是 undefined（订阅在后），编辑态先拿回填值兜底，避免码输入框晚一拍出现
   const watchedSteps = Form.useWatch('packSteps') as { unit?: string }[] | undefined | null;
   const packSteps = watchedSteps ?? (editing ? packagesToLadder(sku.packages) : undefined);
@@ -131,6 +127,7 @@ export default function SkuFormModal({
       ...(sku.variantAttrs ? { variantAttrs: { ...sku.variantAttrs } } : {}),
       ...(sku.packageBarcodes ? { packageBarcodes: { ...sku.packageBarcodes } } : {}),
       ...(serialOn ? { serialTracked: sku.serialTracked === true } : {}),
+      ...(priceOn ? { costPrice: sku.costPrice, salePrice: sku.salePrice } : {}),
     };
     for (const ext of extensions) {
       const v = sku.extData[ext.key];
@@ -138,7 +135,7 @@ export default function SkuFormModal({
       values[ext.key] = ext.type === 'json' ? JSON.stringify(v) : v;
     }
     form.setFieldsValue(values);
-  }, [open, sku, form, extSignature, serialOn, editingOwn]);
+  }, [open, sku, form, extSignature, serialOn, priceOn, editingOwn]);
 
   useSeededField(form, 'skuCode', open && !editing ? 'sku' : null);
 
@@ -197,6 +194,15 @@ export default function SkuFormModal({
           : {};
     const reorderPoint =
       typeof values.reorderPoint === 'number' && values.reorderPoint >= 0 ? values.reorderPoint : 0;
+    // 空着的价格：新建不传（不标价）；编辑传 null（清空）。模块关着整段都不下发。
+    const pricePayload = priceOn
+      ? editing
+        ? { costPrice: readPrice(values.costPrice), salePrice: readPrice(values.salePrice) }
+        : {
+            ...(readPrice(values.costPrice) !== null ? { costPrice: readPrice(values.costPrice) } : {}),
+            ...(readPrice(values.salePrice) !== null ? { salePrice: readPrice(values.salePrice) } : {}),
+          }
+      : {};
     // 包装条码（箱码）：只收非空值；只认当前界面上还存在的包装单位（阶梯里删掉的行，
     // 留在表单值里的孤儿键一并丢弃——服务端也会拒不对齐的键）
     const barcodeUnitsSet = new Set(barcodeUnits);
@@ -235,11 +241,12 @@ export default function SkuFormModal({
               ? { packageBarcodes }
               : {}),
             ...(serialOn ? { serialTracked: values.serialTracked === true } : {}),
+            ...pricePayload,
             ...attachment,
             extData,
           },
         });
-        message.success(`SKU ${sku.skuCode} 已更新`);
+        message.success(`货品 ${sku.skuCode} 已更新`);
       } else {
         const skuCode = filledCode(values.skuCode);
         // 新建：单独设置开着才下发单位/包装；跟随态不传 = 继承商品默认
@@ -253,10 +260,11 @@ export default function SkuFormModal({
           ...(ownCreate && packages.length > 0 ? { packages } : {}),
           ...(Object.keys(packageBarcodes).length > 0 ? { packageBarcodes } : {}),
           ...(serialOn && values.serialTracked === true ? { serialTracked: true } : {}),
+          ...pricePayload,
           ...attachment,
           extData: Object.keys(extData).length ? extData : undefined,
         });
-        message.success(`SKU ${created.skuCode} 已创建`);
+        message.success(`货品 ${created.skuCode} 已创建`);
       }
       onClose();
     } catch (e) {
@@ -270,158 +278,221 @@ export default function SkuFormModal({
       ? `留空自动生成「${productCode}-${specDims.map((d) => variantAttrs[d.name] || '？').join('-')}」`
       : '已填入建议编号，可以改。留空则按编号规则生成。';
 
+  const margin =
+    priceOn && typeof costValue === 'number' && typeof saleValue === 'number'
+      ? Math.round((saleValue - costValue) * 10000) / 10000
+      : null;
+
   return (
     <Modal
-      title={editing ? `编辑 SKU · ${sku.skuCode}` : '新建 SKU'}
+      title={editing ? `编辑货品 · ${sku.skuCode}` : '新建货品'}
       open={open}
       onCancel={onClose}
       onOk={() => form.submit()}
       okText={editing ? '保存' : '创建'}
       confirmLoading={editing ? update.isPending : create.isPending}
-      width={600}
+      width={760}
       destroyOnHidden
+      styles={{ body: { maxHeight: 'calc(100vh - 220px)', overflowY: 'auto', paddingTop: 8 } }}
     >
-      <Form form={form} layout="vertical" onFinish={submit}>
-        <Form.Item name="skuCode" label="SKU 编码" extra={editing ? undefined : codeHint}>
-          <Input placeholder="如 A-1001（全库唯一）" disabled={editing} />
-        </Form.Item>
-        <Form.Item name="name" label="名称" rules={[{ required: true, message: '请输入名称' }]}>
-          <Input />
-        </Form.Item>
-        <Form.Item
-          name="productCode"
-          label="所属商品（可选，多规格：同一商品下按规格分成多个 SKU）"
-          extra={
-            editing && sku.productCode
-              ? '已挂的商品不能取消挂靠；换到别的商品要重新选规格组合'
-              : undefined
-          }
-        >
-          <Select
-            allowClear={!editing || !sku.productCode}
-            showSearch
-            optionFilterProp="label"
-            placeholder="不挂 = 独立 SKU"
-            options={productOptions}
-            onChange={onProductChange}
-          />
-        </Form.Item>
-        {specDims.map((dim) => (
-          <Form.Item
-            key={dim.name}
-            name={['variantAttrs', dim.name]}
-            label={`规格 · ${dim.name}`}
-            rules={[{ required: true, message: `请选择${dim.name}` }]}
-          >
-            <Select placeholder={`选择${dim.name}`} options={dim.values.map((v) => ({ value: v, label: v }))} />
-          </Form.Item>
-        ))}
-        {inheritable ? (
-          <Form.Item label="单位与包装" style={{ marginBottom: ownUnits ? 0 : 16 }}>
-            {ownUnits ? (
-              <Space size={8}>
-                <Typography.Text type="secondary">不跟随商品默认，本 SKU 单独设置：</Typography.Text>
-                <Switch size="small" checked={ownUnits} onChange={setOwnUnits} aria-label="单独设置单位与包装" />
-              </Space>
-            ) : (
-              <Space size={8} wrap>
-                <Typography.Text>
-                  跟随商品默认：{attachedDefaults ? fmtUnitWithPackages(attachedDefaults.unit, attachedDefaults.packages) : '未设置'}
-                </Typography.Text>
-                <Switch
-                  size="small"
-                  checked={ownUnits}
-                  onChange={setOwnUnits}
-                  aria-label="单独设置单位与包装"
-                />
-                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                  要改默认值去商品上改，全部规格一起生效
-                </Typography.Text>
-              </Space>
-            )}
-          </Form.Item>
-        ) : null}
-        {!inheritable || ownUnits ? (
-          <>
+      <Form form={form} className="sku-editor" layout="vertical" onFinish={submit}>
+        <EditorSection title="身份" hint="库存和单据都认这个编码">
+          <div className="sku-editor-grid">
             <Form.Item
-              name="unit"
-              label="基本单位（可选，库存与账面按它记，数量显示与打印会跟随，如 kg / 瓶 / 件）"
+              name="skuCode"
+              label="SKU 编码"
+              extra={editing ? '已经用于单据和库存，不能改' : codeHint}
             >
-              <AutoComplete
-                placeholder="如 kg（散装称重建议填写）"
-                style={{ width: '50%' }}
-                options={BASE_UNIT_PRESETS.map((u) => ({ value: u }))}
+              <Input
+                className={editing ? 'sku-editor-code' : undefined}
+                placeholder="如 A-1001，全库唯一"
+                disabled={editing}
               />
             </Form.Item>
-            <Form.Item
-              label="包装换算（可选，开单时可按箱 / 包录入，系统折成基本单位入账）"
-              extra={
-                unitValue
-                  ? `从大到小逐级填「1 箱 = 4 包」，最后一级折成「${unitValue}」，系统累乘。改比例不影响已开的单据。`
-                  : '先填基本单位，才能定义包装单位'
-              }
-              style={{ marginBottom: 16 }}
-            >
-              <PackageLadder name="packSteps" baseUnit={unitValue ?? ''} />
+            <Form.Item name="name" label="名称" rules={[{ required: true, message: '请输入名称' }]}>
+              <Input placeholder="如 圆领T恤" />
             </Form.Item>
-          </>
-        ) : null}
-        {barcodeUnits.length > 0 ? (
+          </div>
+        </EditorSection>
+
+        <EditorSection title="规格款" hint="没有颜色尺码就留空，这是一条独立货品">
           <Form.Item
-            label="包装条码 / 箱码（可选：开单时扫这个码，直接按对应包装录入）"
-            extra="每个包装单位一码（同款不同规格的箱码各不相同，所以设在 SKU 而不是商品上）；全库互不重码。"
-            style={{ marginBottom: 16 }}
+            name="productCode"
+            label="所属规格款"
+            extra={
+              editing && sku.productCode ? '不能取消挂靠。换到别的规格款要重选每一项规格。' : undefined
+            }
           >
-            <Space direction="vertical" size={4} style={{ display: 'flex' }}>
-              {barcodeUnits.map((unit) => (
-                <Space key={unit} size={8} align="baseline">
-                  <Typography.Text style={{ minWidth: 56 }}>{unit}码</Typography.Text>
-                  <Form.Item name={['packageBarcodes', unit]} noStyle>
-                    <Input placeholder="扫入或填写，可空" style={{ width: 280 }} />
-                  </Form.Item>
-                </Space>
+            <Select
+              allowClear={!editing || !sku.productCode}
+              showSearch
+              optionFilterProp="label"
+              placeholder="不挂就是独立货品"
+              options={productOptions}
+              onChange={onProductChange}
+            />
+          </Form.Item>
+          {specDims.length > 0 ? (
+            <div className="sku-editor-grid">
+              {specDims.map((dim) => (
+                <Form.Item
+                  key={dim.name}
+                  name={['variantAttrs', dim.name]}
+                  label={dim.name}
+                  rules={[{ required: true, message: `请选择${dim.name}` }]}
+                >
+                  <Select placeholder={`选择${dim.name}`} options={dim.values.map((v) => ({ value: v, label: v }))} />
+                </Form.Item>
               ))}
-            </Space>
-          </Form.Item>
+            </div>
+          ) : null}
+        </EditorSection>
+
+        <EditorSection title="计量" hint="开单可以按箱或包录，库存仍按基本单位记">
+          {inheritable ? (
+            <div className="sku-editor-inherit">
+              <div>
+                {ownUnits ? (
+                  <Typography.Text>这一条单独设置，不跟随规格款</Typography.Text>
+                ) : (
+                  <Typography.Text>
+                    {`跟随商品默认：${
+                      attachedDefaults
+                        ? fmtUnitWithPackages(attachedDefaults.unit, attachedDefaults.packages)
+                        : '未设置'
+                    }`}
+                  </Typography.Text>
+                )}
+                <div className="sku-editor-section-hint">
+                  {ownUnits ? '关掉右侧开关就恢复跟随规格款' : '要改默认值，去规格款上改，这一款一起变'}
+                </div>
+              </div>
+              <Space size={8}>
+                <span className="sku-editor-section-hint">单独设置</span>
+                <Switch size="small" checked={ownUnits} onChange={setOwnUnits} aria-label="单独设置单位与包装" />
+              </Space>
+            </div>
+          ) : null}
+          {!inheritable || ownUnits ? (
+            <>
+              <Form.Item name="unit" label="基本单位" extra="库存、单据和标签按它记，如 瓶、件、kg">
+                <AutoComplete
+                  placeholder="如 瓶"
+                  style={{ width: 240 }}
+                  options={BASE_UNIT_PRESETS.map((u) => ({ value: u }))}
+                />
+              </Form.Item>
+              <Form.Item
+                label="包装换算"
+                extra={
+                  unitValue
+                    ? `从大到小填「1 箱 = 4 包」。最后一级折成「${unitValue}」。已开的单据不改。`
+                    : '先填基本单位，才能定义包装单位'
+                }
+              >
+                <PackageLadder name="packSteps" baseUnit={unitValue ?? ''} />
+              </Form.Item>
+            </>
+          ) : null}
+          {barcodeUnits.length > 0 ? (
+            <Form.Item
+              label="包装条码"
+              extra="扫到这个码就按对应包装录入。同款不同规格的箱码不同，所以写在这一条上。"
+            >
+              <Space direction="vertical" size={8} style={{ display: 'flex' }}>
+                {barcodeUnits.map((unit) => (
+                  <Space key={unit} size={8} align="baseline">
+                    <Typography.Text style={{ display: 'inline-block', minWidth: 48 }}>{unit}</Typography.Text>
+                    <Form.Item name={['packageBarcodes', unit]} noStyle>
+                      <Input placeholder="扫入或填写，可空" style={{ width: 280 }} />
+                    </Form.Item>
+                  </Space>
+                ))}
+              </Space>
+            </Form.Item>
+          ) : null}
+        </EditorSection>
+
+        <EditorSection title="扫码和库存">
+          <div className="sku-editor-grid">
+            <Form.Item
+              name="barcode"
+              label="条码"
+              extra={editing ? '同库唯一。留空不会清掉已有条码。' : '同库唯一，可以用扫码枪扫入。'}
+            >
+              <Input placeholder="如 6901234567892" />
+            </Form.Item>
+            <Form.Item name="reorderPoint" label="安全库存" extra="可用量低于它就预警。留空或 0 表示不预警。">
+              <InputNumber style={{ width: '100%' }} min={0} precision={0} placeholder="如 50" />
+            </Form.Item>
+            {serialOn ? (
+              <Form.Item
+                className="sku-editor-span"
+                name="serialTracked"
+                label="按序列号管理"
+                valuePropName="checked"
+                extra="一件一个号。已经有库存的不能再打开。"
+              >
+                <Switch />
+              </Form.Item>
+            ) : null}
+          </div>
+        </EditorSection>
+
+        {priceOn ? (
+          <EditorSection title="价格" hint="按基本单位。入库默认带成本价，出库默认带售价">
+            <div className="sku-editor-grid">
+              <Form.Item name="costPrice" label="成本价">
+                <InputNumber style={{ width: '100%' }} min={0} max={1_000_000_000} precision={4} placeholder="如 1.25" />
+              </Form.Item>
+              <Form.Item name="salePrice" label="售价">
+                <InputNumber style={{ width: '100%' }} min={0} max={1_000_000_000} precision={4} placeholder="如 2.5" />
+              </Form.Item>
+            </div>
+            {margin !== null ? (
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                参考毛利 {fmtPrice(margin)}（售价 − 成本价）
+              </Typography.Text>
+            ) : null}
+          </EditorSection>
         ) : null}
-        <Form.Item
-          name="barcode"
-          label={
-            editing
-              ? '条码（扫码枪识读用；同库唯一，清空不生效）'
-              : '条码（可选，扫码枪识读用；同库唯一）'
-          }
-        >
-          <Input placeholder="如 6901234567892（可用扫码枪扫入）" />
-        </Form.Item>
-        <Form.Item
-          name="reorderPoint"
-          label={
-            editing
-              ? '安全库存（可用量低于此值预警；留空/0 = 关闭预警）'
-              : '安全库存（可选，可用量低于此值预警；留空 = 不预警）'
-          }
-        >
-          <InputNumber style={{ width: '100%' }} min={0} precision={0} placeholder="如 50" />
-        </Form.Item>
-        {serialOn ? (
-          <Form.Item
-            name="serialTracked"
-            label="按序列号管理"
-            valuePropName="checked"
-            extra="一件一个号。已经有库存的商品不能再改成按序列号管理。"
-          >
-            <Switch />
-          </Form.Item>
+
+        {extensions.length > 0 ? (
+          <EditorSection title="其他" hint="这里的字段由配置决定，隐藏的不会出现">
+            <div className="sku-editor-grid">
+              {extensions.map((ext) => (
+                <Form.Item
+                  key={ext.key}
+                  className={ext.type === 'json' ? 'sku-editor-span' : undefined}
+                  name={ext.key}
+                  label={ext.label}
+                  valuePropName={ext.type === 'boolean' ? 'checked' : 'value'}
+                >
+                  {fieldControl(ext)}
+                </Form.Item>
+              ))}
+            </div>
+          </EditorSection>
         ) : null}
-        {extensions.map((ext) => (
-          <Form.Item key={ext.key} name={ext.key} label={ext.label} valuePropName={ext.type === 'boolean' ? 'checked' : 'value'}>
-            {fieldControl(ext)}
-          </Form.Item>
-        ))}
       </Form>
     </Modal>
   );
+}
+
+function EditorSection({ title, hint, children }: { title: string; hint?: string; children: ReactNode }) {
+  return (
+    <section className="sku-editor-section">
+      <div className="sku-editor-section-title">
+        <span>{title}</span>
+        {hint ? <span className="sku-editor-section-hint">{hint}</span> : null}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function readPrice(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
 }
 
 /** type → 控件映射（v1：date 用纯文本输入，不引日期库） */

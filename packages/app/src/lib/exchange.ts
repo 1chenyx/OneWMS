@@ -23,6 +23,9 @@ export interface SkuImportRow extends PreviewRow {
   unit: string;
   barcode: string;
   reorderPoint: number | null;
+  /** 空单元格 = null，提交时不改已有价格 */
+  costPrice: number | null;
+  salePrice: number | null;
 }
 
 export interface LocationImportRow extends PreviewRow {
@@ -48,6 +51,8 @@ export interface OrderImportRow extends PreviewRow {
   note: string;
   skuCode: string;
   quantity: number | null;
+  /** 空单元格 = null，开单时不传，由服务端按方向带价 */
+  unitPrice: number | null;
   locationCode: string;
   batchNo: string;
   batchExpiryDate: string;
@@ -75,10 +80,10 @@ export interface ExportExtension {
   label: string;
 }
 
-export const SKU_IMPORT_HEADERS = ['编码', '名称', '单位', '条码', '安全库存'] as const;
+export const SKU_IMPORT_HEADERS = ['编码', '名称', '单位', '条码', '安全库存', '成本价', '售价'] as const;
 export const LOCATION_HEADERS = ['库位编码', '名称'] as const;
 export const PARTNER_HEADERS = ['编码', '种类', '名称', '联系人', '电话', '地址', '备注'] as const;
-export const ORDER_IMPORT_HEADERS = ['单号', '方向', '往来单位编码', '备注', 'SKU编码', '数量', '库位', '批次', '效期'] as const;
+export const ORDER_IMPORT_HEADERS = ['单号', '方向', '往来单位编码', '备注', 'SKU编码', '数量', '单价', '库位', '批次', '效期'] as const;
 
 const SKU_ALIASES = {
   skuCode: ['skucode', '编码', 'sku编码', 'sku 编码'],
@@ -86,6 +91,8 @@ const SKU_ALIASES = {
   unit: ['unit', '单位', '数量单位'],
   barcode: ['barcode', '条码', '条形码'],
   reorderPoint: ['reorderpoint', '安全库存', '预警阈值'],
+  costPrice: ['costprice', '成本价', '成本'],
+  salePrice: ['saleprice', '售价'],
 } as const;
 
 const LOCATION_ALIASES = {
@@ -110,12 +117,27 @@ const ORDER_ALIASES = {
   note: ['note', '备注'],
   skuCode: ['skucode', 'sku编码', 'sku 编码', '编码', '商品编码'],
   quantity: ['quantity', '数量'],
+  unitPrice: ['unitprice', '单价'],
   locationCode: ['locationcode', '库位', '库位编码'],
   batchNo: ['batchno', '批次', '批次号'],
   batchExpiryDate: ['batchexpirydate', '效期', '批次效期'],
 } as const;
 
 const REORDER_MAX = 1_000_000_000;
+const PRICE_MAX = 1_000_000_000;
+
+/** 空单元格 = 不填。有字就必须是 0 到上限之间的数字，保留 4 位小数。 */
+function parseOptionalPrice(
+  raw: string,
+  label: string,
+): { ok: true; value: number | null } | { ok: false; reason: string } {
+  if (raw === '') return { ok: true, value: null };
+  const n = Number(raw.replace(/,/g, ''));
+  if (!Number.isFinite(n) || n < 0 || n > PRICE_MAX) {
+    return { ok: false, reason: `${label}「${raw}」不是 0 到 ${PRICE_MAX} 之间的数字` };
+  }
+  return { ok: true, value: Math.round(n * 10000) / 10000 };
+}
 
 export function pickColumn(headers: string[], aliases: readonly string[]): number | undefined {
   const idx = headerIndex(headers);
@@ -158,6 +180,8 @@ export function buildSkuSheet(list: readonly Sku[], extensions: readonly ExportE
       sku.unit ?? '',
       sku.barcode ?? '',
       sku.reorderPoint,
+      sku.costPrice ?? '',
+      sku.salePrice ?? '',
       (sku.status ?? 'active') === 'archived' ? '已停用' : '启用',
       ...extensions.map((ext) => extCell(sku.extData[ext.key])),
     ]),
@@ -165,8 +189,8 @@ export function buildSkuSheet(list: readonly Sku[], extensions: readonly ExportE
 }
 
 export const SKU_TEMPLATE_ROWS: unknown[][] = [
-  ['A-1001', '示例商品', '', '6901234567892', 50],
-  ['BULK-01', '散装绿豆', 'kg', '', 0],
+  ['A-1001', '示例商品', '', '6901234567892', 50, 1.2, 2.5],
+  ['BULK-01', '散装绿豆', 'kg', '', 0, '', ''],
 ];
 
 export function parseSkuTable(table: string[][], existing: readonly SkuLookup[]): SkuImportRow[] {
@@ -177,6 +201,8 @@ export function parseSkuTable(table: string[][], existing: readonly SkuLookup[])
   const cUnit = pickColumn(headers, SKU_ALIASES.unit);
   const cBar = pickColumn(headers, SKU_ALIASES.barcode);
   const cRp = pickColumn(headers, SKU_ALIASES.reorderPoint);
+  const cCost = pickColumn(headers, SKU_ALIASES.costPrice);
+  const cSale = pickColumn(headers, SKU_ALIASES.salePrice);
   const byCode = new Map(existing.map((sku) => [sku.skuCode, sku] as const));
   const barcodeOwner = new Map(
     existing.filter((sku) => sku.barcode).map((sku) => [sku.barcode as string, sku.skuCode] as const),
@@ -198,6 +224,8 @@ export function parseSkuTable(table: string[][], existing: readonly SkuLookup[])
       unit,
       barcode,
       reorderPoint: null,
+      costPrice: null,
+      salePrice: null,
       reason,
     });
 
@@ -213,9 +241,13 @@ export function parseSkuTable(table: string[][], existing: readonly SkuLookup[])
       }
       reorderPoint = n;
     }
+    const cost = parseOptionalPrice(cell(cells, cCost), '成本价');
+    if (!cost.ok) return fail(cost.reason);
+    const sale = parseOptionalPrice(cell(cells, cSale), '售价');
+    if (!sale.ok) return fail(sale.reason);
 
     const found = byCode.get(skuCode);
-    if (!found && !name) return fail('新建 SKU 必须填名称');
+    if (!found && !name) return fail('新建货品必须填名称');
     const owner = barcode ? barcodeOwner.get(barcode) : undefined;
     if (owner && owner !== skuCode) return fail(`条码 ${barcode} 已被 ${owner} 占用`);
     if (barcode) barcodeOwner.set(barcode, skuCode);
@@ -228,6 +260,8 @@ export function parseSkuTable(table: string[][], existing: readonly SkuLookup[])
       unit,
       barcode,
       reorderPoint,
+      costPrice: cost.value,
+      salePrice: sale.value,
     };
   });
 }
@@ -496,6 +530,7 @@ export function buildOrderSheet(
         line?.quantity ?? '',
         line?.name ?? '',
         line?.unit ?? '',
+        line?.unitPrice ?? '',
         line?.locationCode ?? '',
         line?.batchNo ?? '',
         line?.batchExpiryDate ?? '',
@@ -507,9 +542,9 @@ export function buildOrderSheet(
 }
 
 export const ORDER_TEMPLATE_ROWS: unknown[][] = [
-  ['IN-DEMO-1', '入库', 'SUP-001', '同单号合并为一张单', 'A-1001', 10, 'A-01', 'B202611', '2027-06-01'],
-  ['IN-DEMO-1', '入库', '', '', 'BULK-01', 2.5, '', '', ''],
-  ['', '出库', 'CUS-001', '单号留空则每行单独成单', 'A-1001', 1, '', '', ''],
+  ['IN-DEMO-1', '入库', 'SUP-001', '同单号合并为一张单', 'A-1001', 10, 1.2, 'A-01', 'B202611', '2027-06-01'],
+  ['IN-DEMO-1', '入库', '', '', 'BULK-01', 2.5, '', '', '', ''],
+  ['', '出库', 'CUS-001', '单号留空则每行单独成单', 'A-1001', 1, '', '', '', ''],
 ];
 
 export function parseOrderTable(table: string[][], lookups: OrderImportLookups): OrderImportRow[] {
@@ -521,6 +556,7 @@ export function parseOrderTable(table: string[][], lookups: OrderImportLookups):
   const cNote = pickColumn(headers, ORDER_ALIASES.note);
   const cSku = requireColumn(headers, ORDER_ALIASES.skuCode, 'SKU编码');
   const cQty = requireColumn(headers, ORDER_ALIASES.quantity, '数量');
+  const cPrice = pickColumn(headers, ORDER_ALIASES.unitPrice);
   const cLoc = pickColumn(headers, ORDER_ALIASES.locationCode);
   const cBatch = pickColumn(headers, ORDER_ALIASES.batchNo);
   const cExpiry = pickColumn(headers, ORDER_ALIASES.batchExpiryDate);
@@ -545,6 +581,7 @@ export function parseOrderTable(table: string[][], lookups: OrderImportLookups):
       note,
       skuCode,
       quantity: null as number | null,
+      unitPrice: null as number | null,
       locationCode,
       batchNo,
       batchExpiryDate: '',
@@ -553,9 +590,11 @@ export function parseOrderTable(table: string[][], lookups: OrderImportLookups):
 
     if (!direction) return fail(directionRaw ? `方向「${directionRaw}」无法识别，填「入库」或「出库」` : '方向为空');
     if (!skuCode) return fail('SKU 编码为空');
-    if (!lookups.skuCodes.has(skuCode)) return fail(`SKU ${skuCode} 不存在，先在 SKU 管理里建档`);
+    if (!lookups.skuCodes.has(skuCode)) return fail(`货品 ${skuCode} 不存在，先在货品档案里建档`);
     const qty = parseQty(cell(cells, cQty));
     if (!qty.ok) return fail(qty.reason);
+    const price = parseOptionalPrice(cell(cells, cPrice), '单价');
+    if (!price.ok) return fail(price.reason);
     if (locationCode && locationCode !== 'DEFAULT' && !lookups.locationCodes.has(locationCode)) {
       return fail(`库位 ${locationCode} 不存在（不填则用默认库位 DEFAULT）`);
     }
@@ -578,6 +617,7 @@ export function parseOrderTable(table: string[][], lookups: OrderImportLookups):
       ...base,
       direction,
       quantity: qty.value,
+      unitPrice: price.value,
       batchExpiryDate: expiry.value,
       action: 'create',
     };
@@ -592,9 +632,24 @@ export function directionLabel(direction: 'in' | 'out' | ''): string {
   return '';
 }
 
-export function buildInventorySummary(list: readonly InventoryRow[], showReserved: boolean): SheetTable {
+export function buildInventorySummary(
+  list: readonly InventoryRow[],
+  showReserved: boolean,
+  showValue = false,
+): SheetTable {
   return {
-    headers: ['编码', '名称', '单位', '当前余量', '冻结量', ...(showReserved ? ['预占'] : []), '可用量', '安全库存', '是否低于安全库存'],
+    headers: [
+      '编码',
+      '名称',
+      '单位',
+      '当前余量',
+      '冻结量',
+      ...(showReserved ? ['预占'] : []),
+      '可用量',
+      '安全库存',
+      ...(showValue ? ['成本价', '库存金额'] : []),
+      '是否低于安全库存',
+    ],
     rows: list.map((row) => [
       row.skuCode,
       row.name,
@@ -604,6 +659,7 @@ export function buildInventorySummary(list: readonly InventoryRow[], showReserve
       ...(showReserved ? [row.reserved ?? 0] : []),
       row.available,
       row.reorderPoint,
+      ...(showValue ? [row.costPrice ?? '', row.stockValue ?? ''] : []),
       row.reorderPoint > 0 && row.available < row.reorderPoint ? '是' : '否',
     ]),
   };

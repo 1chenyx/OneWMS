@@ -36,3 +36,41 @@ export function fmtUnitWithPackages(
 function trimNum(n: number): string {
   return String(Number(n.toFixed(3)));
 }
+
+/** 单价，至少两位、最多四位小数。 */
+export function fmtPrice(price: number): string {
+  return price.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+}
+
+/** 金额，到分。 */
+export function fmtMoney(amount: number): string {
+  return amount.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+/** 行金额。单价按基本单位，quantity 也要是基本单位数量。没标价返回 null。 */
+export function lineAmount(quantity: number, unitPrice: number | null | undefined): number | null {
+  if (unitPrice == null) return null;
+  return Math.round(quantity * unitPrice * 100) / 100;
+}
+
+/** 开单时的默认单价：入库用成本价，出库用售价。档案没这个价就返回 null。 */
+export function catalogUnitPrice(
+  sku: { costPrice?: number | null; salePrice?: number | null } | undefined,
+  direction: 'in' | 'out',
+): number | null {
+  if (!sku) return null;
+  const price = direction === 'in' ? sku.costPrice : sku.salePrice;
+  return typeof price === 'number' ? price : null;
+}
+
+/** 单据金额。有标价的行才加总；一行都没价返回 null，不当成 0。 */
+export function orderAmount(lines: readonly { quantity: number; unitPrice?: number | null }[]): number | null {
+  let cents = 0;
+  let any = false;
+  for (const line of lines) {
+    if (line.unitPrice == null) continue;
+    any = true;
+    cents += Math.round(line.quantity * line.unitPrice * 100);
+  }
+  return any ? cents / 100 : null;
+}

@@ -46,6 +46,8 @@ export interface InboundShape {
 const note: FieldRule = { ops: ['path', 'const', 'template'] };
 const codeRef: FieldRule = { ops: ['path', 'const', 'code', 'template'] };
 const text: FieldRule = { ops: ['path', 'const', 'template'] };
+/** 标准价。空着不传。模块关着时工具会拒绝，这里仍允许映射。 */
+const price: FieldRule = { ops: ['number'] };
 
 export const INBOUND_SHAPE: Record<InboundCanonical, InboundShape> = {
   'order.create': {
@@ -63,6 +65,7 @@ export const INBOUND_SHAPE: Record<InboundCanonical, InboundShape> = {
       locationCode: text,
       batchNo: text,
       batchExpiryDate: { ops: ['path', 'const', 'date'], constPattern: /^\d{4}-\d{2}-\d{2}$/, dateTo: 'date' },
+      unitPrice: price,
     },
     lineRequired: ['skuCode', 'quantity'],
   },
@@ -81,6 +84,8 @@ export const INBOUND_SHAPE: Record<InboundCanonical, InboundShape> = {
       barcode: text,
       unit: text,
       reorderPoint: { ops: ['number'], integer: true },
+      costPrice: price,
+      salePrice: price,
     },
     required: ['skuCode', 'name'],
     lines: false,
@@ -92,6 +97,8 @@ export const INBOUND_SHAPE: Record<InboundCanonical, InboundShape> = {
       barcode: text,
       unit: text,
       reorderPoint: { ops: ['number'], integer: true },
+      costPrice: price,
+      salePrice: price,
     },
     required: ['skuCode'],
     lines: false,
@@ -135,13 +142,13 @@ export const NATURAL_KEY: Record<InboundCanonical, string> = {
 
 export const SNAPSHOT_TOP: Record<OutboundCanonical, readonly string[]> = {
   'order.snapshot': ['orderNo', 'direction', 'state', 'from', 'to', 'partnerCode', 'note', 'externalId', 'occurredAt'],
-  'sku.snapshot': ['skuCode', 'name', 'barcode', 'unit', 'reorderPoint'],
+  'sku.snapshot': ['skuCode', 'name', 'barcode', 'unit', 'reorderPoint', 'costPrice', 'salePrice'],
   'partner.snapshot': ['partnerCode', 'kind', 'name', 'contact', 'phone', 'address', 'note'],
   'inventory.movement': ['skuCode', 'locationCode', 'batchNo', 'delta', 'reason', 'orderNo', 'occurredAt'],
 };
 
 export const SNAPSHOT_LINE: Partial<Record<OutboundCanonical, readonly string[]>> = {
-  'order.snapshot': ['skuCode', 'quantity', 'locationCode', 'batchNo', 'batchExpiryDate', 'unit'],
+  'order.snapshot': ['skuCode', 'quantity', 'locationCode', 'batchNo', 'batchExpiryDate', 'unit', 'unitPrice', 'amount'],
 };
 
 export function canonicalFamily(kind: string): 'order' | 'sku' | 'partner' | 'inventory' | undefined {

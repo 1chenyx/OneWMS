@@ -68,6 +68,8 @@ export { qualifyKey, privatePrefix } from './registry/key-naming.js';
 export type { FieldSharing } from './registry/key-naming.js';
 
 export { applyPatch, parsePointer } from './profile/patch.js';
+export { INTEGRATION_CONFIG_PREFIX, isIntegrationConfigPath, patchAudience } from './profile/propose-scope.js';
+export type { PatchAudience } from './profile/propose-scope.js';
 export { dedupeConfigState } from './profile/heal.js';
 export { validatePatch } from './profile/validate.js';
 export { buildImpactReport } from './profile/impact.js';

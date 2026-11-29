@@ -11,11 +11,11 @@ import SkuFormModal from '../components/SkuFormModal';
 import PageHeader from '../components/PageHeader';
 import { SkuSheetPort } from '../components/sheet-specs';
 import { serverPagination, monoCell, numCell, MONO_STYLE } from '../components/table-style';
-import { fmtUnitWithPackages } from '../lib/format';
+import { fmtPrice, fmtUnitWithPackages } from '../lib/format';
 
 /**
- * SKU 管理页——动态列是 Profile 配置的第一个真实消费闭环：
- * 列 = 固定列（编码/名称/所属商品·规格/条码/单位/安全库存/状态/更新时间）+ schema.entities.sku.extensions
+ * 货品档案——库存、单据和扫码都记在这一层。动态列是 Profile 配置的第一个真实消费闭环：
+ * 列 = 固定列（编码/名称/所属规格款·规格/条码/单位/安全库存/状态/更新时间）+ schema.entities.sku.extensions
  * 中 visible !== false 的扩展列（dataIndex 指向 extData[key]）。
  * 在 AI 对话页确认「隐藏字段」提议后切回本页，列即消失（数据保留）。
  * 搜索框（M18）：编码/名称/条码 三字段模糊（服务端 q 参数），回车/点按钮触发。
@@ -23,8 +23,8 @@ import { fmtUnitWithPackages } from '../lib/format';
  * 单位列（A3）：基本单位 kg / 箱 / 件…，空显 -；定义了包装换算的显 `瓶（箱=24、包=6）`。
  * 软停用（A2）：默认只列启用档；勾「显示已停用」拉全量；停用档灰 Tag + 恢复按钮——
  * 建错的档案从此有归宿（隐藏 + 退出预警），数据一条不删、可随时恢复。
- * 多规格：挂了商品的 SKU 在「所属商品 · 规格」列显示商品码 + 组合（红 / S）；
- * 独立 SKU 显 -。商品与维度的定义在「商品（多规格）」页。
+ * 多规格：挂了规格款的货品在「所属规格款 · 规格」列显示款编码 + 组合（红 / S）；
+ * 独立货品显 -。维度定义在「规格款」页。
  */
 export default function SkusPage() {
   const [query, setQuery] = useState('');
@@ -62,6 +62,7 @@ export default function SkusPage() {
   };
 
   const extensions = (snapshot.data?.schema.entities['sku']?.extensions ?? []).filter((e) => e.visible);
+  const priceOn = snapshot.data?.modules['module.price']?.enabled === true;
 
   const columns: ColumnsType<Sku> = [
     {
@@ -81,7 +82,7 @@ export default function SkusPage() {
     { title: '名称', dataIndex: 'name', key: 'name' },
     {
       // 多规格：挂了商品的 SKU 显示「商品码 + 规格组合」；独立 SKU 显 -
-      title: '所属商品 · 规格',
+      title: '所属规格款 · 规格',
       key: 'product',
       render: (_, r) =>
         r.productCode ? (
@@ -130,6 +131,40 @@ export default function SkusPage() {
       onCell: numCell,
       render: (v: number) => (v > 0 ? v : <Typography.Text type="secondary">-</Typography.Text>),
     },
+    ...(priceOn
+      ? [
+          {
+            title: '成本价',
+            dataIndex: 'costPrice',
+            key: 'costPrice',
+            align: 'right' as const,
+            onCell: numCell,
+            render: (v: number | undefined) =>
+              typeof v === 'number' ? fmtPrice(v) : <Typography.Text type="secondary">-</Typography.Text>,
+          },
+          {
+            title: '售价',
+            dataIndex: 'salePrice',
+            key: 'salePrice',
+            align: 'right' as const,
+            onCell: numCell,
+            render: (v: number | undefined) =>
+              typeof v === 'number' ? fmtPrice(v) : <Typography.Text type="secondary">-</Typography.Text>,
+          },
+          {
+            title: '参考毛利',
+            key: 'margin',
+            align: 'right' as const,
+            onCell: numCell,
+            render: (_: unknown, r: Sku) =>
+              typeof r.salePrice === 'number' && typeof r.costPrice === 'number' ? (
+                fmtPrice(Math.round((r.salePrice - r.costPrice) * 10000) / 10000)
+              ) : (
+                <Typography.Text type="secondary">-</Typography.Text>
+              ),
+          },
+        ]
+      : []),
     ...extensions.map((ext: FieldExtension) => ({
       title: ext.label,
       key: ext.key,
@@ -156,7 +191,7 @@ export default function SkusPage() {
             </Button>{' '}
             {archived ? (
               <Popconfirm
-                title="恢复这个 SKU？"
+                title="恢复这个货品？"
                 description="恢复后重新出现在列表、选择器与预警里"
                 onConfirm={() => toggleArchive(r)}
               >
@@ -164,7 +199,7 @@ export default function SkusPage() {
               </Popconfirm>
             ) : (
               <Popconfirm
-                title="停用这个 SKU？"
+                title="停用这个货品？"
                 description="列表与选择器隐藏、退出预警；剩余库存不受影响，可随时恢复"
                 onConfirm={() => toggleArchive(r)}
               >
@@ -182,8 +217,8 @@ export default function SkusPage() {
   return (
     <div className="app-fill list-page" style={{ display: 'flex', flexDirection: 'column', gap: 16, flex: 1, minHeight: 0 }}>
       <PageHeader
-        title="SKU 管理"
-        subtitle="商品主数据：编码、条码与扩展字段（扩展列由配置驱动）"
+        title="货品档案"
+        subtitle="库存、单据和扫码都记在这一层：编码、条码、安全库存与扩展字段"
         extra={
           <>
             <Input.Search
@@ -200,7 +235,7 @@ export default function SkusPage() {
             </Checkbox>
             <SkuSheetPort extensions={extensions} />
             <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
-              新建 SKU
+              新建货品
             </Button>
           </>
         }
@@ -217,7 +252,7 @@ export default function SkusPage() {
             total: totalOf(skuPayload),
             onChange: list.onChange,
           })}
-          locale={{ emptyText: query ? '没有匹配的 SKU' : '还没有 SKU，点右上角新建或让 AI 帮你建' }}
+          locale={{ emptyText: query ? '没有匹配的货品' : '还没有货品。点右上角新建，或让 AI 帮你建' }}
         />
         {extensions.length === 0 && rows.length > 0 ? (
           <Typography.Text type="secondary" style={{ display: 'block', marginTop: 8 }}>

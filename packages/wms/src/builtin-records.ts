@@ -231,6 +231,25 @@ export const SKU_SERIAL_FIELD: ManifestRecordField = {
   description: '序列号功能启用后，商品可以改成一物一码。库存仍按数量记',
 };
 
+export const SKU_PRICE_FIELDS: readonly ManifestRecordField[] = [
+  {
+    key: 'costPrice',
+    label: '成本价',
+    description: '标准成本，按基本单位。价格功能启用后可填。不随收发改成加权成本',
+  },
+  {
+    key: 'salePrice',
+    label: '售价',
+    description: '标准售价，按基本单位。出库单没写单价时用它',
+  },
+];
+
+export const ORDER_PRICE_FIELD: ManifestRecordField = {
+  key: 'unitPrice',
+  label: '行·单价',
+  description: '这一行的单价，按基本单位。入库默认成本价，出库默认售价，退货默认原单单价',
+};
+
 export const WAREHOUSE_RECORD: ManifestRecord = {
   id: 'warehouse',
   label: '仓库',

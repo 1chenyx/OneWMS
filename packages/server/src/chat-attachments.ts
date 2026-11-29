@@ -47,14 +47,14 @@ const APPLY_META: AgentToolMeta = {
   id: 'chat.attachment.apply',
   label: '按表格处理',
   description:
-    '把一张已上传的表格落成商品或出入库单。attachmentId 必填。action=sku：按行建档或更新，mode=create 只新建（已存在记失败），mode=upsert 为默认（已存在则用非空列更新）。action=orders：有单号列时按单号分组开单；没有单号时，相同方向和往来单位并成一张单。columns 的值必须是表头原文，例如 { skuCode: "SKU编码", name: "名称", quantity: "数量", direction: "方向" }。没有方向列时传 direction=in 或 out。某一行失败不影响其他行。文本附件不能用本工具。',
+    '把一张已上传的表格落成商品或出入库单。attachmentId 必填。action=sku：按行建档或更新，mode=create 只新建（已存在记失败），mode=upsert 为默认（已存在则用非空列更新）。可选列 costPrice、salePrice，空单元格不改价格。action=orders：有单号列时按单号分组开单；没有单号时，相同方向和往来单位并成一张单。可选列 unitPrice 是基本单位单价，空单元格则入库用成本价、出库用售价。columns 的值必须是表头原文，例如 { skuCode: "SKU编码", name: "名称", quantity: "数量", direction: "方向", unitPrice: "单价" }。没有方向列时传 direction=in 或 out。某一行失败不影响其他行。文本附件不能用本工具。',
   permission: 'write',
   parameters: {
     type: 'object',
     properties: {
       attachmentId: { type: 'string', description: '附件 id' },
       action: { type: 'string', enum: ['sku', 'orders'], description: 'sku=商品档案，orders=出入库单' },
-      columns: { type: 'object', description: '列名映射，值是表头原文。如 skuCode、name、quantity、direction、orderNo' },
+      columns: { type: 'object', description: '列名映射，值是表头原文。如 skuCode、name、quantity、direction、orderNo、costPrice、salePrice、unitPrice' },
       direction: { type: 'string', enum: ['in', 'out'], description: '没有方向列时的单据方向' },
       mode: { type: 'string', enum: ['upsert', 'create'], description: '商品：upsert 更新已有，create 只新建' },
     },
@@ -230,6 +230,17 @@ function parseQty(raw: string): number | undefined {
   return Math.round(n * 1000) / 1000;
 }
 
+const PRICE_MAX = 1_000_000_000;
+
+/** 空单元格返回 undefined（这列不传）。写了就必须是 0 到上限的数字。 */
+function parsePrice(raw: string): number | undefined | 'bad' {
+  const value = raw.replace(/,/g, '').trim();
+  if (!value) return undefined;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0 || n > PRICE_MAX) return 'bad';
+  return Math.round(n * 10000) / 10000;
+}
+
 interface FailRow {
   row?: number;
   orderNo?: string;
@@ -255,6 +266,8 @@ async function applySku(
   const unitCol = headerIndex(file.headers, columns, 'unit');
   const barcodeCol = headerIndex(file.headers, columns, 'barcode');
   const pointCol = headerIndex(file.headers, columns, 'reorderPoint');
+  const costCol = headerIndex(file.headers, columns, 'costPrice');
+  const saleCol = headerIndex(file.headers, columns, 'salePrice');
   let created = 0;
   let updated = 0;
   let skipped = 0;
@@ -268,7 +281,9 @@ async function applySku(
     const unit = cell(line, unitCol);
     const barcode = cell(line, barcodeCol);
     const pointText = cell(line, pointCol);
-    if (!skuCode && !name && !unit && !barcode && !pointText) continue;
+    const costText = cell(line, costCol);
+    const saleText = cell(line, saleCol);
+    if (!skuCode && !name && !unit && !barcode && !pointText && !costText && !saleText) continue;
     if (!skuCode) {
       failed.push({ row: rowNo, error: '缺少编码' });
       continue;
@@ -282,6 +297,16 @@ async function applySku(
       }
       reorderPoint = n;
     }
+    const costPrice = parsePrice(costText);
+    if (costPrice === 'bad') {
+      failed.push({ row: rowNo, skuCode, error: '成本价必须是 0 到 1000000000 之间的数字' });
+      continue;
+    }
+    const salePrice = parsePrice(saleText);
+    if (salePrice === 'bad') {
+      failed.push({ row: rowNo, skuCode, error: '售价必须是 0 到 1000000000 之间的数字' });
+      continue;
+    }
     try {
       ws.sync();
       const existing = ws.skus.byCode(skuCode);
@@ -290,11 +315,21 @@ async function applySku(
           failed.push({ row: rowNo, skuCode, error: '编码已存在' });
           continue;
         }
-        const patch: { skuCode: string; name?: string; unit?: string; barcode?: string; reorderPoint?: number } = { skuCode };
+        const patch: {
+          skuCode: string;
+          name?: string;
+          unit?: string;
+          barcode?: string;
+          reorderPoint?: number;
+          costPrice?: number;
+          salePrice?: number;
+        } = { skuCode };
         if (name) patch.name = name;
         if (unit) patch.unit = unit;
         if (barcode) patch.barcode = barcode;
         if (reorderPoint !== undefined) patch.reorderPoint = reorderPoint;
+        if (costPrice !== undefined) patch.costPrice = costPrice;
+        if (salePrice !== undefined) patch.salePrice = salePrice;
         if (Object.keys(patch).length === 1) {
           skipped += 1;
           continue;
@@ -303,7 +338,7 @@ async function applySku(
         updated += 1;
       } else {
         if (!name) {
-          failed.push({ row: rowNo, skuCode, error: '新建商品要有名称' });
+          failed.push({ row: rowNo, skuCode, error: '新建货品要有名称' });
           continue;
         }
         await ws.tools.invoke(
@@ -314,6 +349,8 @@ async function applySku(
             ...(unit ? { unit } : {}),
             ...(barcode ? { barcode } : {}),
             ...(reorderPoint !== undefined ? { reorderPoint } : {}),
+            ...(costPrice !== undefined ? { costPrice } : {}),
+            ...(salePrice !== undefined ? { salePrice } : {}),
           },
           actor,
         );
@@ -333,6 +370,7 @@ interface DraftLine {
   locationCode?: string;
   batchNo?: string;
   batchExpiryDate?: string;
+  unitPrice?: number;
 }
 
 interface DraftOrder {
@@ -366,6 +404,7 @@ async function applyOrders(
   const locCol = headerIndex(file.headers, columns, 'locationCode');
   const batchCol = headerIndex(file.headers, columns, 'batchNo');
   const expiryCol = headerIndex(file.headers, columns, 'batchExpiryDate');
+  const priceCol = headerIndex(file.headers, columns, 'unitPrice');
   const constantDir = typeof fallbackDirection === 'string' ? parseDirection(fallbackDirection) : undefined;
   if (fallbackDirection !== undefined && fallbackDirection !== '' && !constantDir) {
     fail('direction 只能是 in（入库）或 out（出库）');
@@ -387,7 +426,8 @@ async function applyOrders(
     const locationCode = cell(line, locCol);
     const batchNo = cell(line, batchCol);
     const expiry = cell(line, expiryCol);
-    if (!skuCode && !qtyText && !orderNo) continue;
+    const priceText = cell(line, priceCol);
+    if (!skuCode && !qtyText && !orderNo && !priceText) continue;
     const direction = (dirText ? parseDirection(dirText) : undefined) ?? constantDir;
     if (!skuCode) {
       failed.push({ row: rowNo, orderNo: orderNo || undefined, error: '缺少商品编码' });
@@ -400,6 +440,11 @@ async function applyOrders(
     }
     if (!direction) {
       failed.push({ row: rowNo, skuCode, error: `看不懂方向「${dirText}」，请用入库或出库` });
+      continue;
+    }
+    const unitPrice = parsePrice(priceText);
+    if (unitPrice === 'bad') {
+      failed.push({ row: rowNo, skuCode, orderNo: orderNo || undefined, error: '单价必须是 0 到 1000000000 之间的数字' });
       continue;
     }
     const key = orderNo ? `no:${orderNo}` : `auto:${direction}:${partnerCode}:${note}`;
@@ -426,6 +471,7 @@ async function applyOrders(
       ...(locationCode ? { locationCode } : {}),
       ...(batchNo ? { batchNo } : {}),
       ...(expiry && direction === 'in' ? { batchExpiryDate: expiry } : {}),
+      ...(unitPrice !== undefined ? { unitPrice } : {}),
     };
     const prev = group.lines.find((item) => lineKey(item) === lineKey(draft));
     if (prev) {
@@ -434,6 +480,11 @@ async function applyOrders(
         group.error = `${skuCode} 的效期不一致`;
       } else if (draft.batchExpiryDate && !prev.batchExpiryDate) {
         prev.batchExpiryDate = draft.batchExpiryDate;
+      }
+      if (draft.unitPrice !== undefined && prev.unitPrice !== undefined && draft.unitPrice !== prev.unitPrice) {
+        group.error = `${skuCode} 的单价不一致`;
+      } else if (draft.unitPrice !== undefined && prev.unitPrice === undefined) {
+        prev.unitPrice = draft.unitPrice;
       }
     } else {
       group.lines.push(draft);

@@ -21,6 +21,7 @@ const updateProductMock = vi.fn();
 const archiveProductMock = vi.fn();
 const unarchiveProductMock = vi.fn();
 const createSkuMock = vi.fn();
+const updateSkuMock = vi.fn();
 
 /** 商品清单（分页壳：ProductsPage 传了 limit/offset）。用例内可改 status。 */
 let productsFixture: Product[];
@@ -34,6 +35,11 @@ const attachedFixture = [
     productCode: 'T-SHIRT',
     variantAttrs: { 颜色: '红', 尺码: 'S' },
     barcode: '6901234567892',
+    reorderPoint: 0,
+    unit: null,
+    extData: {},
+    createdAt: '2026-11-20T09:00:00.000Z',
+    updatedAt: '2026-11-20T09:00:00.000Z',
   },
 ] as unknown as Sku[];
 
@@ -75,19 +81,27 @@ beforeEach(() => {
   archiveProductMock.mockResolvedValue({});
   unarchiveProductMock.mockResolvedValue({});
   createSkuMock.mockResolvedValue({ skuCode: 'T-SHIRT-新' });
+  updateSkuMock.mockResolvedValue({});
   // 调用记录按用例清零（断言 not.toHaveBeenCalled 不被上一例污染）
   createProductMock.mockClear();
   updateProductMock.mockClear();
   archiveProductMock.mockClear();
   unarchiveProductMock.mockClear();
   createSkuMock.mockClear();
+  updateSkuMock.mockClear();
 });
 
 vi.mock('../src/api/hooks', () => ({
-  useProducts: () => ({
+  useProducts: (...args: unknown[]) => ({
     isLoading: false,
-    data: { total: productsFixture.length, limit: 20, offset: 0, hasMore: false, rows: productsFixture },
+    // 规格款清单走分页壳；货品表单的选择器不传分页，拿数组
+    data:
+      args.length >= 3
+        ? { total: productsFixture.length, limit: 20, offset: 0, hasMore: false, rows: productsFixture }
+        : productsFixture,
   }),
+  useProfileSnapshot: () => ({ isLoading: false, data: undefined }),
+  useUpdateSku: () => ({ mutateAsync: updateSkuMock, isPending: false }),
   useProductSkus: (productCode?: string) => ({
     isLoading: false,
     data: productCode === 'T-SHIRT' ? attachedFixture : [],
@@ -97,7 +111,7 @@ vi.mock('../src/api/hooks', () => ({
   useArchiveProduct: () => ({ mutateAsync: archiveProductMock, isPending: false }),
   useUnarchiveProduct: () => ({ mutateAsync: unarchiveProductMock, isPending: false }),
   useCreateSku: () => ({ mutateAsync: createSkuMock, isPending: false }),
-  // 编号位建议：新建商品时预填商品编码（useSeededField）
+  // 编号位建议：新建规格款时预填商品编码（useSeededField）
   useNextNumber: (place: string | null) => ({
     isLoading: false,
     data: place ? { place, value: 'PRD-0001', pattern: 'PRD-{seq:4}' } : undefined,
@@ -128,12 +142,12 @@ describe('ProductsPage：商品清单', () => {
     expect(within(rowShirt).getByText('尺码：S / M')).toBeInTheDocument();
     expect(within(rowShirt).getByText('1')).toBeInTheDocument(); // skuCount
     expect(within(rowShirt).getByText('2026-11-20 09:30:00')).toBeInTheDocument();
-    expect(within(rowShirt).getByRole('button', { name: /按规格生成 SKU/ })).toBeInTheDocument();
+    expect(within(rowShirt).getByRole('button', { name: /按规格生成货品/ })).toBeInTheDocument();
 
     const rowBolt = screen.getByText('BOLT').closest('tr')!;
     expect(within(rowBolt).getByText('无（单规格）')).toBeInTheDocument();
     expect(within(rowBolt).getAllByText('-').length).toBeGreaterThanOrEqual(1); // skuCount 0 → 不显 0
-    expect(within(rowBolt).queryByRole('button', { name: /按规格生成 SKU/ })).not.toBeInTheDocument();
+    expect(within(rowBolt).queryByRole('button', { name: /按规格生成货品/ })).not.toBeInTheDocument();
   });
 
   it('展开行下钻该商品挂的规格 SKU（编码 + 名称 · 规格 + 条码）', async () => {
@@ -149,12 +163,25 @@ describe('ProductsPage：商品清单', () => {
     expect(screen.getByText('6901234567892')).toBeInTheDocument();
   });
 
+  it('展开行的编辑打开货品表单', async () => {
+    const user = userEvent.setup();
+    render(wrap(<ProductsPage />));
+
+    const row = screen.getByText('T-SHIRT').closest('tr')!;
+    await user.click(row.querySelector('.ant-table-row-expand-icon')!);
+    const skuRow = (await screen.findByText('T-SHIRT-红-S')).closest('tr')!;
+    await user.click(within(skuRow).getByRole('button', { name: /编辑/ }));
+
+    expect(await screen.findByRole('dialog', { name: '编辑货品 · T-SHIRT-红-S' })).toBeInTheDocument();
+    expect(screen.getByLabelText('SKU 编码')).toHaveValue('T-SHIRT-红-S');
+  });
+
   it('停用走确认气泡，确认后调归档接口', async () => {
     const user = userEvent.setup();
     render(wrap(<ProductsPage />));
 
     await user.click(within(screen.getByText('T-SHIRT').closest('tr')!).getByRole('button', { name: '停用' }));
-    expect(await screen.findByText(/SKU 不能再挂到它下面/)).toBeInTheDocument();
+    expect(await screen.findByText(/不能再往下面挂货品/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'OK' })); // Popconfirm 默认 locale
     await waitFor(() => expect(archiveProductMock).toHaveBeenCalledWith('T-SHIRT'));
     expect(await screen.findByText('已停用 T-SHIRT')).toBeInTheDocument();
@@ -167,10 +194,10 @@ describe('ProductsPage：商品清单', () => {
 
     const row = screen.getByText('T-SHIRT').closest('tr')!;
     expect(within(row).getByText('已停用')).toBeInTheDocument();
-    expect(within(row).queryByRole('button', { name: /按规格生成 SKU/ })).not.toBeInTheDocument();
+    expect(within(row).queryByRole('button', { name: /按规格生成货品/ })).not.toBeInTheDocument();
 
     await user.click(within(row).getByRole('button', { name: '恢复' }));
-    expect(await screen.findByText(/重新出现在商品列表/)).toBeInTheDocument();
+    expect(await screen.findByText(/重新出现在规格款列表/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'OK' }));
     await waitFor(() => expect(unarchiveProductMock).toHaveBeenCalledWith('T-SHIRT'));
     expect(await screen.findByText('已恢复 T-SHIRT')).toBeInTheDocument();
@@ -182,7 +209,7 @@ describe('ProductFormModal：维度编辑器', () => {
     const user = userEvent.setup();
     render(wrap(<ProductsPage />));
 
-    await user.click(screen.getByRole('button', { name: /新建商品/ }));
+    await user.click(screen.getByRole('button', { name: /新建规格款/ }));
     expect(await screen.findByDisplayValue('PRD-0001')).toBeInTheDocument();
 
     await user.type(await screen.findByLabelText('名称'), '圆领T恤');
@@ -207,14 +234,14 @@ describe('ProductFormModal：维度编辑器', () => {
         specDims: [{ name: '颜色', values: ['红', '黑'] }],
       }),
     );
-    expect(await screen.findByText('商品 PRD-0001 已创建')).toBeInTheDocument();
+    expect(await screen.findByText('规格款 PRD-0001 已创建')).toBeInTheDocument();
   });
 
   it('维度名只有空白（骗过必填）被 normalizeDims 拦下；删行后无维度就不下发 specDims', async () => {
     const user = userEvent.setup();
     render(wrap(<ProductsPage />));
 
-    await user.click(screen.getByRole('button', { name: /新建商品/ }));
+    await user.click(screen.getByRole('button', { name: /新建规格款/ }));
     await user.type(await screen.findByLabelText('名称'), '螺栓');
     await user.click(screen.getByRole('button', { name: /加一个维度/ }));
     await user.type(screen.getByPlaceholderText('维度名，如 颜色'), ' ');
@@ -238,7 +265,7 @@ describe('ProductFormModal：基本单位 + 包装阶梯', () => {
     const user = userEvent.setup();
     render(wrap(<ProductsPage />));
 
-    await user.click(screen.getByRole('button', { name: /新建商品/ }));
+    await user.click(screen.getByRole('button', { name: /新建规格款/ }));
     await user.type(await screen.findByLabelText('名称'), '可乐');
 
     // 常用芯片加「箱」，再加一级手填「包」；没填基本单位时先拦
@@ -278,7 +305,7 @@ describe('ProductFormModal：基本单位 + 包装阶梯', () => {
     render(wrap(<ProductsPage />));
 
     await user.click(within(screen.getByText('T-SHIRT').closest('tr')!).getByRole('button', { name: /编辑/ }));
-    expect(await screen.findByText('编辑商品 · T-SHIRT')).toBeInTheDocument();
+    expect(await screen.findByText('编辑规格款 · T-SHIRT')).toBeInTheDocument();
     expect(screen.getByLabelText(/^基本单位/)).toHaveValue('瓶');
     expect(screen.getAllByPlaceholderText('单位名，如 箱').map((el) => (el as HTMLInputElement).value)).toEqual(['箱', '包']);
     // 阶梯反解：1 箱 = 4 包（24/6），1 包 = 6 瓶
@@ -310,8 +337,8 @@ describe('VariantMatrixModal：笛卡尔积批量建 SKU', () => {
     const user = userEvent.setup();
     render(wrap(<ProductsPage />));
 
-    await user.click(screen.getByRole('button', { name: /按规格生成 SKU/ }));
-    const dialog = await screen.findByRole('dialog', { name: /按规格生成 SKU · T-SHIRT/ });
+    await user.click(screen.getByRole('button', { name: /按规格生成货品/ }));
+    const dialog = await screen.findByRole('dialog', { name: /按规格生成货品 · T-SHIRT/ });
     expect(within(dialog).getByText(/共 4 个组合，已存在 1 个/)).toBeInTheDocument();
     // 已建的那格显示现有编码，其余显示待生成的编码
     expect(within(dialog).getByText('T-SHIRT-红-S')).toBeInTheDocument();
@@ -327,9 +354,9 @@ describe('VariantMatrixModal：笛卡尔积批量建 SKU', () => {
       { name: '圆领T恤', productCode: 'T-SHIRT', variantAttrs: { 颜色: '黑', 尺码: 'S' } },
       { name: '圆领T恤', productCode: 'T-SHIRT', variantAttrs: { 颜色: '黑', 尺码: 'M' } },
     ]);
-    expect(await screen.findByText('已生成 3 个规格 SKU')).toBeInTheDocument();
+    expect(await screen.findByText('已生成 3 条货品')).toBeInTheDocument();
     await waitFor(() =>
-      expect(screen.queryByRole('dialog', { name: /按规格生成 SKU · T-SHIRT/ })).not.toBeInTheDocument(),
+      expect(screen.queryByRole('dialog', { name: /按规格生成货品 · T-SHIRT/ })).not.toBeInTheDocument(),
     );
   });
 
@@ -338,15 +365,15 @@ describe('VariantMatrixModal：笛卡尔积批量建 SKU', () => {
     const user = userEvent.setup();
     render(wrap(<ProductsPage />));
 
-    await user.click(screen.getByRole('button', { name: /按规格生成 SKU/ }));
-    const dialog = await screen.findByRole('dialog', { name: /按规格生成 SKU · T-SHIRT/ });
+    await user.click(screen.getByRole('button', { name: /按规格生成货品/ }));
+    const dialog = await screen.findByRole('dialog', { name: /按规格生成货品 · T-SHIRT/ });
     await user.click(within(dialog).getByRole('button', { name: '生成 3 个' }));
 
     expect(await screen.findByText(/1 个没建成 · 红 \/ M：Error: WMS_VARIANT_COMBO_EXISTS/)).toBeInTheDocument();
-    expect(await screen.findByText('已生成 2 个规格 SKU')).toBeInTheDocument();
+    expect(await screen.findByText('已生成 2 条货品')).toBeInTheDocument();
     // 实现语义：建成任意一个（done > 0）就关弹窗，失败明细留在 message 里
     await waitFor(() =>
-      expect(screen.queryByRole('dialog', { name: /按规格生成 SKU · T-SHIRT/ })).not.toBeInTheDocument(),
+      expect(screen.queryByRole('dialog', { name: /按规格生成货品 · T-SHIRT/ })).not.toBeInTheDocument(),
     );
   });
 
@@ -354,8 +381,8 @@ describe('VariantMatrixModal：笛卡尔积批量建 SKU', () => {
     const user = userEvent.setup();
     render(wrap(<ProductsPage />));
 
-    await user.click(screen.getByRole('button', { name: /按规格生成 SKU/ }));
-    const dialog = await screen.findByRole('dialog', { name: /按规格生成 SKU · T-SHIRT/ });
+    await user.click(screen.getByRole('button', { name: /按规格生成货品/ }));
+    const dialog = await screen.findByRole('dialog', { name: /按规格生成货品 · T-SHIRT/ });
     await user.type(within(dialog).getByLabelText('条码前缀'), 'T');
     // 起始号默认 1001、步长默认 1：直接填入勾选项
     await user.click(within(dialog).getByRole('button', { name: '填入勾选项' }));

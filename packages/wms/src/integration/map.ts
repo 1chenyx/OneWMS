@@ -5,6 +5,7 @@
  */
 
 import { DEFAULT_LOCATION_ID } from '../events/catalog.js';
+import { PRICE_MAX } from '../state/price-policy.js';
 import { INBOUND_SHAPE, isInboundCanonical } from './allowlist.js';
 import type { CodeLookup, DateForm, FieldMap, LineMap, MapResult, Route, ValueSource } from './types.js';
 
@@ -123,6 +124,11 @@ function checkValue(name: string, value: unknown): { code: string; message: stri
   if (name === 'reorderPoint') {
     if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
       return { code: 'MAP_NUMBER', message: '安全库存必须是大于等于 0 的整数' };
+    }
+  }
+  if (name === 'costPrice' || name === 'salePrice' || name === 'unitPrice') {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > PRICE_MAX) {
+      return { code: 'MAP_NUMBER', message: `${name} 必须是 0 到 ${PRICE_MAX} 之间的数字` };
     }
   }
   if (name === 'batchExpiryDate' && (typeof value !== 'string' || !isUtcDate(value))) {

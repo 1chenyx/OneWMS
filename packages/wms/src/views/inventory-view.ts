@@ -354,6 +354,8 @@ export class InventoryView {
       available: number;
       reorderPoint: number;
       unit: string | null;
+      costPrice?: number;
+      stockValue?: number;
     }>;
     total: number;
     hasReserved: boolean;
@@ -416,7 +418,8 @@ export class InventoryView {
            COALESCE(h.held, 0) AS held,
            COALESCE(r.reserved, 0) AS reserved,
            COALESCE(s.reorder_point, 0) AS reorder_point,
-           COALESCE(s.unit, p.unit) AS unit
+           COALESCE(s.unit, p.unit) AS unit,
+           s.cost_price AS cost_price
          ${where}
          ORDER BY sku_code
          LIMIT ? OFFSET ?`,
@@ -430,6 +433,7 @@ export class InventoryView {
       reserved: number;
       reorder_point: number;
       unit: string | null;
+      cost_price: number | null;
     }>;
     const reservedHit = this.db
       .prepare(`SELECT 1 AS ok FROM wms_inventory_reservation WHERE workspace_id = ? LIMIT 1`)
@@ -447,6 +451,9 @@ export class InventoryView {
         available: r.quantity - r.held - r.reserved,
         reorderPoint: r.reorder_point,
         unit: r.unit,
+        ...(r.cost_price != null
+          ? { costPrice: r.cost_price, stockValue: Math.round(r.quantity * r.cost_price * 100) / 100 }
+          : {}),
       })),
     };
   }
@@ -666,6 +673,35 @@ export class InventoryView {
       )
       .all(this.workspaceId, sinceDay) as { day: string; inbound: number; outbound: number }[];
     return rows.map((r) => ({ day: r.day, inbound: r.inbound, outbound: r.outbound }));
+  }
+
+  /**
+   * 某日起已入账单据的金额。入库单按行单价计入入库，出库单计入出库。
+   * 数量用流水上的增减（短收短发只算入账的那一截），单价用单据行快照。
+   * 上架移位成对 ±，不计。调整、盘点、调拨没有单据单价，也不计。
+   * 冲销的方向和原单相反，金额从对应一侧扣回。一行都没价时两侧都是 0。
+   */
+  postedOrderValueSince(sinceDay: string): { inbound: number; outbound: number } {
+    const rows = this.db
+      .prepare(
+        `SELECT o.direction AS direction, l.delta AS delta, ol.unit_price AS unit_price
+         FROM wms_inventory_ledger AS l
+         JOIN wms_order AS o ON o.workspace_id = l.workspace_id AND o.id = l.order_id
+         JOIN wms_order_line AS ol
+           ON ol.workspace_id = l.workspace_id AND ol.order_id = l.order_id
+          AND ol.sku_id = l.sku_id AND ol.location_id = l.location_id AND ol.batch_no = l.batch_no
+         WHERE l.workspace_id = ? AND l.created_at >= ? AND l.reason NOT LIKE 'putaway:%'
+           AND ol.unit_price IS NOT NULL`,
+      )
+      .all(this.workspaceId, sinceDay) as { direction: string; delta: number; unit_price: number }[];
+    let inboundCents = 0;
+    let outboundCents = 0;
+    for (const row of rows) {
+      const cents = Math.round(row.delta * row.unit_price * 100);
+      if (row.direction === 'in') inboundCents += cents;
+      else if (row.direction === 'out') outboundCents -= cents;
+    }
+    return { inbound: inboundCents / 100, outbound: outboundCents / 100 };
   }
 
   /** 库位维度库存分布（M21，运营看板）：quantity > 0 的库位合计，降序 */

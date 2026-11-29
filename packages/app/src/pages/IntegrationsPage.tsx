@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Alert, App as AntApp, Button, Input, InputNumber, Select, Switch, Tag, Typography } from 'antd';
 import PageHeader from '../components/PageHeader';
+import { sessionCan } from '../lib/session';
 import { ApiError } from '../api/client';
 import type { IntegrationIssue } from '../api/integrations-api';
 import type { ProposeResponse } from '../api/profile-api';
@@ -189,6 +190,9 @@ export default function IntegrationsPage() {
   const lan = useLanAddress();
   const builtNow = draft ? buildSettings(draft) : null;
   const writers = builtNow && builtNow.ok ? builtNow.settings.writers : null;
+  const canPropose = sessionCan('integration.propose');
+  const canConfirm = sessionCan('integration.confirm');
+  const frozen = pending !== null || !canPropose;
 
   const update = (localId: string, patch: Partial<ConnectorDraft>) => {
     setDraft((current) => {
@@ -201,7 +205,7 @@ export default function IntegrationsPage() {
   };
 
   const save = async () => {
-    if (!draft || !snapshot || pending || saving) return;
+    if (!draft || !snapshot || pending || saving || !canPropose) return;
     const built = buildSettings(draft);
     if (!built.ok) {
       setIssues([{ path: '', code: 'CONFIG', message: built.message }]);
@@ -291,7 +295,7 @@ export default function IntegrationsPage() {
         title="对接"
         subtitle="外部系统怎么收、怎么拉、怎么推。配置确认后才生效。密钥只留在这台电脑上。"
         extra={
-          <Button type="primary" onClick={() => void save()} loading={saving} disabled={!draft || pending !== null}>
+          <Button type="primary" onClick={() => void save()} loading={saving} disabled={!draft || frozen}>
             保存配置
           </Button>
         }
@@ -302,6 +306,14 @@ export default function IntegrationsPage() {
         <div className="int-card">正在读取配置</div>
       ) : (
         <div className="int-body">
+          {!canPropose ? (
+            <Alert
+              type="warning"
+              showIcon
+              message="没有对接配置权限"
+              description="改连接器、写密钥、绑编码需要 integration.propose。确认生效需要 integration.confirm。仓库配置权限管不了这里。"
+            />
+          ) : null}
           {issues.length > 0 ? (
             <Alert
               type="error"
@@ -333,7 +345,7 @@ export default function IntegrationsPage() {
                   max={86400}
                   precision={0}
                   value={draft.pollIntervalSec}
-                  disabled={pending !== null}
+                  disabled={frozen}
                   onChange={(value) => setDraft({ ...draft, pollIntervalSec: typeof value === 'number' ? value : draft.pollIntervalSec })}
                 />
               </label>
@@ -345,7 +357,7 @@ export default function IntegrationsPage() {
                   max={60000}
                   precision={0}
                   value={draft.timeoutMs}
-                  disabled={pending !== null}
+                  disabled={frozen}
                   onChange={(value) => setDraft({ ...draft, timeoutMs: typeof value === 'number' ? value : draft.timeoutMs })}
                 />
               </label>
@@ -357,7 +369,7 @@ export default function IntegrationsPage() {
                   max={50}
                   precision={0}
                   value={draft.maxAttempts}
-                  disabled={pending !== null}
+                  disabled={frozen}
                   onChange={(value) => setDraft({ ...draft, maxAttempts: typeof value === 'number' ? value : draft.maxAttempts })}
                 />
               </label>
@@ -366,7 +378,7 @@ export default function IntegrationsPage() {
                 <Switch
                   aria-label="启用对接"
                   checked={draft.enabled}
-                  disabled={pending !== null}
+                  disabled={frozen}
                   onChange={(enabled) => setDraft({ ...draft, enabled })}
                 />
               </label>
@@ -396,7 +408,7 @@ export default function IntegrationsPage() {
                   const created = blankConnector(id);
                   setDraft({ ...draft, connectors: [...draft.connectors, created], selected: created.localId });
                 }}
-                disabled={pending !== null}
+                disabled={frozen}
               >
                 添加连接器
               </Button>
@@ -404,7 +416,7 @@ export default function IntegrationsPage() {
             {selected ? (
               <ConnectorEditor
                 item={selected}
-                locked={pending !== null}
+                locked={frozen}
                 storedNames={names.data?.names ?? []}
                 onChange={(patch) => update(selected.localId, patch)}
                 onWriteSecrets={() => void writeSecrets()}
@@ -426,11 +438,16 @@ export default function IntegrationsPage() {
 
           {pending ? (
             <ChangeConfirm
-              text="保存后，对接就按这份配置收发。已经接住的单据不会因此改掉。"
+              text={
+                canConfirm
+                  ? '保存后，对接就按这份配置收发。已经接住的单据不会因此改掉。'
+                  : '提议已经记下。生效需要对接确认权限 integration.confirm。'
+              }
               report={pending.report}
               confirming={confirm.isPending}
               onDismiss={dismiss}
               onApply={() => void apply()}
+              applyDisabled={!canConfirm}
               nameOf={(id) => (id === INTEGRATION_MODULE_ID ? '对接' : id)}
             />
           ) : null}
@@ -542,7 +559,7 @@ function ConnectorEditor({
             {storedNames.map((name) => (
               <Tag key={name} bordered={false}>
                 <span>本机已有 {name}</span>
-                <Button type="link" size="small" aria-label={`删除本机密钥 ${name}`} onClick={() => onDeleteSecret(name)}>
+                <Button type="link" size="small" aria-label={`删除本机密钥 ${name}`} disabled={locked} onClick={() => onDeleteSecret(name)}>
                   删除
                 </Button>
               </Tag>

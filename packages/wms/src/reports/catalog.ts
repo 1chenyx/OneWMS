@@ -40,6 +40,14 @@ export interface GrainSpec {
   partnerIdExpr?: string;
 }
 
+/** 单据行金额 = 订单数量 × 单价，到分。没标价是空。 */
+const LINE_AMOUNT_SQL =
+  'CASE WHEN line.unit_price IS NULL THEN NULL ELSE ROUND(line.quantity * line.unit_price * 100) / 100 END';
+
+/** 库存桶金额 = 这一桶余量 × 当前成本价，到分。没标成本是空。 */
+const STOCK_VALUE_SQL =
+  'CASE WHEN sku.cost_price IS NULL THEN NULL ELSE ROUND(line.quantity * sku.cost_price * 100) / 100 END';
+
 const TEXT_OPS: ReportFilterOp[] = ['eq', 'neq', 'contains', 'in'];
 const NUMBER_OPS: ReportFilterOp[] = ['eq', 'neq', 'gt', 'gte', 'lt', 'lte'];
 const DATE_OPS: ReportFilterOp[] = ['eq', 'gt', 'gte', 'lt', 'lte'];
@@ -81,6 +89,8 @@ const SKU: FieldInit[] = [
     'text',
     'COALESCE(sku.unit, (SELECT p.unit FROM wms_product AS p WHERE p.id = sku.product_id))',
   ],
+  ['sku.costPrice', '成本价', 'number', 'sku.cost_price'],
+  ['sku.salePrice', '售价', 'number', 'sku.sale_price'],
 ];
 
 const LOC: FieldInit[] = [
@@ -143,6 +153,8 @@ ${ORDER_JOINS}`,
       ['line.batchExpiryDate', '效期', 'date', 'line.batch_expiry_date'],
       ['line.quantity', '订单数量', 'number', 'line.quantity'],
       ['line.fulfilledQty', '已入账数量', 'number', 'line.fulfilled_qty'],
+      ['line.unitPrice', '单价', 'number', 'line.unit_price'],
+      ['line.amount', '金额', 'number', LINE_AMOUNT_SQL],
     ]),
   },
   {
@@ -165,6 +177,7 @@ LEFT JOIN wms_warehouse AS wh ON wh.workspace_id = loc.workspace_id AND wh.id = 
       ['inventory.batchNo', '批次', 'text', 'line.batch_no'],
       ['inventory.batchExpiryDate', '效期', 'date', 'line.batch_expiry_date'],
       ['inventory.quantity', '余量', 'number', 'line.quantity'],
+      ['inventory.stockValue', '库存金额', 'number', STOCK_VALUE_SQL],
       [
         'inventory.held',
         '冻结量（按商品）',
@@ -450,6 +463,7 @@ export function reportCatalog(): ReportCatalog {
       '单据行和流水至少要有一个收窄条件。标了 selective 的字段才算：日期用等于或不早于/不晚于，编码用等于或属于，往来单位名称用等于或包含。',
       '条件的 value 可以是字面量，或 { param: 参数key }。参数写在 parameters，type 取 text、number、date。',
       '一次一页。界面最多 200 行，助手调用请把 limit 放在 30 以内，用 offset 翻页。',
+      '成本价和售价是商品上的当前标准价。单据行单价是开单时按基本单位记下的快照，金额 = 订单数量 × 单价，到分。库存金额是这一桶的余量 × 当前成本价。没标价的格子是空的。',
     ],
   };
 }

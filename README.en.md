@@ -77,9 +77,9 @@ A Tauri desktop app (~46 MB with an embedded Node.js runtime, zero environment s
 |---|---|
 | ![Wave](docs/images/05-wave.png) | ![Picking](docs/images/06-picking.png) |
 
-| Stocktakes: open/blind count and difference handling | SKU records: dynamic fields driven by config |
+| Stocktakes: open/blind count and difference handling | Item records: dynamic fields driven by config |
 |---|---|
-| ![Stocktake](docs/images/07-stocktake.png) | ![SKU management](docs/images/09-skus.png) |
+| ![Stocktake](docs/images/07-stocktake.png) | ![Item records](docs/images/09-skus.png) |
 
 | Locations: zone → bin tree | Integrations: external system bindings |
 |---|---|
@@ -91,9 +91,9 @@ A Tauri desktop app (~46 MB with an embedded Node.js runtime, zero environment s
 |---|---|
 | Dashboard | Operations dashboard, shelf-life board, reports |
 | Operations | Workbench, inbound, QC, putaway, outbound, wave, picking, review, packing, loading, inventory, serials, pallets, stocktakes, transfers, scraps |
-| Records | SKU management, locations, partners, barcode labels |
+| Records | Variant styles, item records, locations, partners |
 | AI Assistant | AI chat, agent management, AI memory, AI models |
-| System | Workflows, rules, modules, integrations, settings |
+| System | Workflows, rules, modules, integrations, print settings, settings |
 
 ## Quick Start (Development)
 

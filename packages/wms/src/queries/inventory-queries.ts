@@ -3,6 +3,7 @@ import { readWmsSettings } from '../config/wms-settings.js';
 import { DEFAULT_LOCATION_ID } from '../events/catalog.js';
 import { codeOfLocation, resolveLocation } from '../state/inventory-policy.js';
 import { toListPage, type ListPage } from './page.js';
+import { moneyAmount } from '../state/price-policy.js';
 import { assertWarehouseEnabled } from './warehouse-queries.js';
 
 export interface InventorySummaryRow {
@@ -17,6 +18,10 @@ export interface InventorySummaryRow {
   reorderPoint: number;
   /** 数量单位（A3）：null = 不显示 */
   unit: string | null;
+  /** 标准成本价。没标价时不出现 */
+  costPrice?: number;
+  /** 库存金额 = 余量 × 成本价，到分。没标价时不出现 */
+  stockValue?: number;
 }
 
 /** 按 SKU 汇总库存：跨库位求和。available = 余量 − 冻结 − 拣货占用。 */
@@ -43,9 +48,17 @@ export function listInventorySummary(ws: WmsWorkspace): InventorySummaryRow[] {
   return [...bySku.values()]
     .map((row) => {
       const reserved = ws.inventory.reservedOfSku(row.skuId);
-      return { ...row, reserved, available: row.quantity - row.held - reserved };
+      return withStockValue(
+        { ...row, reserved, available: row.quantity - row.held - reserved },
+        ws.skus.byId(row.skuId)?.costPrice,
+      );
     })
     .sort((a, b) => a.skuCode.localeCompare(b.skuCode));
+}
+
+function withStockValue(row: InventorySummaryRow, costPrice: number | undefined): InventorySummaryRow {
+  if (costPrice == null) return row;
+  return { ...row, costPrice, stockValue: moneyAmount(row.quantity, costPrice) };
 }
 
 export interface InventorySummaryPage extends ListPage<InventorySummaryRow> {

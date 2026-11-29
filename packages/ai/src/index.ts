@@ -26,6 +26,7 @@ export { createAgentFromDef, withTimeContext, stripTimeContext } from './wms-age
 export type { CreateAgentFromDefOptions, SessionTool, WmsAgent } from './wms-agent.js';
 
 export {
+  AGENT_CATALOG_REVISION,
   AI_MODULE_ID,
   aiModuleManifest,
   builtinAgentDefs,

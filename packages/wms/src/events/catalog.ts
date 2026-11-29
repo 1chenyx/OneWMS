@@ -115,6 +115,10 @@ export interface SkuCreatedPayload {
   readonly packageBarcodes?: Record<string, string>;
   /** 按序列号管理（module.serial）。缺省 = 否 */
   readonly serialTracked?: boolean;
+  /** 标准成本价（module.price），按基本单位。缺省 = 不标价 */
+  readonly costPrice?: number;
+  /** 标准售价（module.price），按基本单位。缺省 = 不标价 */
+  readonly salePrice?: number;
   /**
    * 所属商品（多规格，可选）：挂上后本 SKU 是该商品的一个规格组合；缺省 = 独立商品
    * （不挂 SPU，兼容存量）。productId 必须是同库已存在的 wms_product.id（工具层守卫）。
@@ -152,6 +156,10 @@ export interface SkuUpdatedPayload {
   readonly packageBarcodes?: Record<string, string>;
   /** 按序列号管理。缺省 = 不改。只有 module.serial 启用时工具才会写。 */
   readonly serialTracked?: boolean;
+  /** 标准成本价。缺省 = 不改。null = 清空。只有 module.price 启用时工具才会写。 */
+  readonly costPrice?: number | null;
+  /** 标准售价。缺省 = 不改。null = 清空。只有 module.price 启用时工具才会写。 */
+  readonly salePrice?: number | null;
   /**
    * 档案状态（A2 软停用）：active = 启用（缺省）；archived = 已停用。
    * 只由 wms.sku.archive / wms.sku.unarchive 两个专用工具写入（不开放给通用 update）——
@@ -389,6 +397,11 @@ export interface OrderLinePayload {
   readonly batchExpiryDate?: string;
   /** 序列号（module.serial）。一个号一件。缺省 = 这行不带序列号 */
   readonly serials?: readonly string[];
+  /**
+   * 单价（module.price），按基本单位。缺省 = 这行不标价。
+   * 金额不入库，查询时用数量乘这个价。
+   */
+  readonly unitPrice?: number;
 }
 
 export interface OrderCreatedPayload {

@@ -23,6 +23,7 @@ import { PickingView } from './views/picking-view.js';
 import { WaveView } from './views/wave-view.js';
 import { WmsProjections, WMS_PROJECTION_GROUP } from './views/wms-projections.js';
 import { createWmsTools } from './tools/wms-tools.js';
+import { createIntegrationProposeTool } from './tools/integration-propose-tool.js';
 import { createPutawayTools } from './tools/putaway-tools.js';
 import { isWmsEventType } from './events/catalog.js';
 import { wmsManifest } from './wms-manifest.js';
@@ -62,6 +63,7 @@ import { reportManifest } from './report-manifest.js';
 import { createReportTools } from './tools/report-tools.js';
 import { scenarioManifest } from './scenario-manifest.js';
 import { rbacManifest } from './rbac-manifest.js';
+import { priceManifest } from './price-manifest.js';
 
 /**
  * WmsDomain —— 领域装配器：把仓储领域「挂载」到一个内核实例上。
@@ -96,6 +98,7 @@ export class WmsDomain {
   readonly #reportManifest: ModuleManifest;
   readonly #scenarioManifest: ModuleManifest;
   readonly #rbacManifest: ModuleManifest;
+  readonly #priceManifest: ModuleManifest;
   readonly #cache = new Map<string, WmsWorkspace>();
 
   private constructor(core: OneCore) {
@@ -129,6 +132,8 @@ export class WmsDomain {
     ]) {
       bus.register(tool);
     }
+    // 对接配置单独一条慢通道。profile.propose 会拒绝这条路径。
+    bus.register(createIntegrationProposeTool((id) => this.workspace(id)));
     this.#manifest = wmsManifest(toolDefs);
     this.#putawayManifest = putawayManifest(putawayToolDefs);
     this.#reversalManifest = reversalManifest();
@@ -150,6 +155,7 @@ export class WmsDomain {
     this.#reportManifest = reportManifest(reportToolDefs);
     this.#scenarioManifest = scenarioManifest();
     this.#rbacManifest = rbacManifest();
+    this.#priceManifest = priceManifest();
     core.exposeModuleRegistry().registerManifest(this.#manifest);
     core.exposeModuleRegistry().registerManifest(this.#putawayManifest);
     core.exposeModuleRegistry().registerManifest(this.#reversalManifest);
@@ -171,6 +177,7 @@ export class WmsDomain {
     core.exposeModuleRegistry().registerManifest(this.#reportManifest);
     core.exposeModuleRegistry().registerManifest(this.#scenarioManifest);
     core.exposeModuleRegistry().registerManifest(this.#rbacManifest);
+    core.exposeModuleRegistry().registerManifest(this.#priceManifest);
   }
 
   /** 把领域挂到内核上（幂等心智：attach 两次 = 工具覆盖注册 + 表 IF NOT EXISTS + 目录覆盖登记） */
@@ -207,6 +214,7 @@ export class WmsDomain {
         this.#reportManifest,
         this.#scenarioManifest,
         this.#rbacManifest,
+        this.#priceManifest,
       );
       this.#cache.set(workspaceId, ws);
     }
@@ -278,6 +286,7 @@ export class WmsWorkspace {
   readonly #reportManifest: ModuleManifest;
   readonly #scenarioManifest: ModuleManifest;
   readonly #rbacManifest: ModuleManifest;
+  readonly #priceManifest: ModuleManifest;
   #cursor = -1;
 
   constructor(
@@ -305,6 +314,7 @@ export class WmsWorkspace {
     reportManifest: ModuleManifest,
     scenarioManifest: ModuleManifest,
     rbacManifest: ModuleManifest,
+    priceManifest: ModuleManifest,
   ) {
     this.#facade = core.workspace(workspaceId);
     this.#db = db;
@@ -330,6 +340,7 @@ export class WmsWorkspace {
     this.#reportManifest = reportManifest;
     this.#scenarioManifest = scenarioManifest;
     this.#rbacManifest = rbacManifest;
+    this.#priceManifest = priceManifest;
     this.events = this.#facade.events;
     this.fields = this.#facade.fields;
     this.tools = this.#facade.tools;
@@ -385,6 +396,7 @@ export class WmsWorkspace {
     this.#installOptional(this.#reviewManifest);
     this.#installOptional(this.#reportManifest);
     this.#installOptional(this.#scenarioManifest);
+    this.#installOptional(this.#priceManifest);
     this.#installOptIn(this.#rbacManifest, '用户与角色默认停用：单人本地作业不需要账号');
     this.#alignPickingGate();
     this.#alignPickedState();

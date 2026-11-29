@@ -22,7 +22,7 @@ export type BuiltinPage =
   | 'skus'
   | 'partners'
   | 'locations'
-  | 'labels'
+  | 'print'
   | 'inbound'
   | 'qc'
   | 'putaway'

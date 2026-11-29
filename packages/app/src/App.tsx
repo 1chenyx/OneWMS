@@ -5,7 +5,7 @@ import ProductsPage from './pages/ProductsPage';
 import SkusPage from './pages/SkusPage';
 import LocationsPage from './pages/LocationsPage';
 import PartnersPage from './pages/PartnersPage';
-import LabelsPage from './pages/LabelsPage';
+import PrintSettingsPage from './pages/PrintSettingsPage';
 import { InboundOrdersPage, OutboundOrdersPage } from './pages/OrdersPage';
 import PutawayPage from './pages/PutawayPage';
 import { LoadPage, PackPage, QcPage, ReviewPage } from './pages/StagePage';
@@ -59,7 +59,7 @@ const PAGE_COMPONENTS: Record<BuiltinPage, ComponentType> = {
   skus: SkusPage,
   locations: LocationsPage,
   partners: PartnersPage,
-  labels: LabelsPage,
+  print: PrintSettingsPage,
   inbound: InboundOrdersPage,
   qc: QcPage,
   putaway: PutawayPage,
@@ -94,7 +94,7 @@ const PAGE_COMPONENTS: Record<BuiltinPage, ComponentType> = {
  * 当前页所属大类由 page 推出并高亮。
  * 分组原则见 nav.ts：看板 = 只读分析视图（运营/效期）；作业 = 高频日常运营；
  * 档案 = 基础主数据（供应商等后续挂这里）；
- * 智能助手 = AI 使用与配置；系统 = 流程、规则、模块、对接、应用设置。刷新后落在运营看板。
+ * 智能助手 = AI 使用与配置；系统 = 流程、规则、模块、对接、打印设置、应用设置。刷新后落在运营看板。
  * 不引路由库：state 切页够用，等页面再多再上 react-router。
  * AppNavProvider 最外层提供 navigate——AI 聊天的后置动作可从任意页面跳到
  * 目标管理页（携带一次性 initialFilter）。

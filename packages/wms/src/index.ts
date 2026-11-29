@@ -339,6 +339,8 @@ export {
   ZoneOccupiedError,
   ZoneUseError,
   ZoneKindDisabledError,
+  PriceDisabledError,
+  PriceInvalidError,
   SerialDisabledError,
   SerialRequiredError,
   SerialNotTrackedError,

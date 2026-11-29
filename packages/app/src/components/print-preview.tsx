@@ -19,10 +19,13 @@ export const PRINT_ROOT_STYLE: CSSProperties = {
   pointerEvents: 'none',
 };
 
-export function printCss(rootId: string): string {
+export function printCss(rootId: string, paper?: { widthMm: number; heightMm: number; marginMm: number }): string {
+  const page = paper
+    ? `size: ${paper.widthMm}mm ${paper.heightMm}mm; margin: ${paper.marginMm}mm;`
+    : 'margin: 12mm;';
   return `
     @media print {
-      @page { margin: 12mm; }
+      @page { ${page} }
       body * { visibility: hidden !important; }
       #${rootId}, #${rootId} * { visibility: visible !important; }
       #${rootId} { position: absolute !important; left: 0; top: 0; width: 100%; visibility: visible !important; }
@@ -68,8 +71,14 @@ export function usePrintSession<T extends { id: string }>() {
   return { previewDocs, previewIndex, setPreviewIndex, printDocs, openPreview, closePreview, printNow };
 }
 
-export function PrintStyle({ rootId }: { rootId: string }) {
-  return <style>{printCss(rootId)}</style>;
+export function PrintStyle({
+  rootId,
+  paper,
+}: {
+  rootId: string;
+  paper?: { widthMm: number; heightMm: number; marginMm: number };
+}) {
+  return <style>{printCss(rootId, paper)}</style>;
 }
 
 export function PrintRoot<T extends { id: string }>({

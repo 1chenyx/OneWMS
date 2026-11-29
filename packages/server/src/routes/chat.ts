@@ -14,7 +14,11 @@ import {
   type LlmProvider,
 } from '@one/ai';
 import type { AiModelProfile } from '../ai-config-store.js';
+import type { Context } from 'hono';
 import type { AppContext } from '../context.js';
+import type { PublicUser } from '../rbac/auth-store.js';
+import { rbacEnabled } from '../rbac/auth-middleware.js';
+import { hasPermission } from '../rbac/permissions.js';
 import {
   attachmentSessionTools,
   composeUserText,
@@ -168,6 +172,20 @@ function providerForProfile(
       apiKey: profile.apiKey,
     }),
   );
+}
+
+const INTEGRATION_ACTOR_TOOLS = new Set(['integration.propose', 'integration.code.bind', 'integration.code.unbind']);
+
+/** rbac 停用时原样返回。启用时，仓库配置和对接配置各看各的权限。 */
+function toolsAllowedForUser(ctx: AppContext, c: Context, tools: readonly string[]): string[] {
+  if (!rbacEnabled(ctx)) return [...tools];
+  const user = c.get('authUser') as PublicUser | undefined;
+  const grants = user ? (ctx.auth.getRole(user.roleId)?.grants ?? []) : [];
+  return tools.filter((id) => {
+    if (id === 'profile.propose') return hasPermission(grants, 'config.propose');
+    if (INTEGRATION_ACTOR_TOOLS.has(id)) return hasPermission(grants, 'integration.propose');
+    return true;
+  });
 }
 
 export function chatRoutes(ctx: AppContext): Hono {
@@ -392,11 +410,13 @@ export function chatRoutes(ctx: AppContext): Hono {
         .matchSections(userText, 2)
         .map((s) => ({ title: s.title, sectionKey: s.sectionKey, bodyMd: s.bodyMd }));
       const catalog = ctx.ws.tools.list();
-      const allowApply = def.tools.some((id) => {
+      // 启用角色之后，对话里的配置工具再按人的授权收一次。助手定义给了，人没有，模型也看不见。
+      const defForRun = { ...def, tools: toolsAllowedForUser(ctx, c, def.tools) };
+      const allowApply = defForRun.tools.some((id) => {
         const tool = catalog.find((item) => item.id === id);
         return tool?.permission === 'write' && id.startsWith('wms.');
       });
-      const agent = createAgentFromDef(ctx.ws, agentProvider, def, {
+      const agent = createAgentFromDef(ctx.ws, agentProvider, defForRun, {
         nodeId: ctx.core.nodeId,
         memory: { resident: resident.text, prefetched },
         sessionTools:

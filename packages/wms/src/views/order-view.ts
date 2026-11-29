@@ -72,6 +72,8 @@ export interface OrderLineRecord {
   readonly fulfilledQty: number | null;
   /** 序列号。没有时不出现这个键，避免旧断言被多出来的空数组打破 */
   readonly serials?: readonly string[];
+  /** 单价（基本单位）。没有时不出现，避免把没标价说成 0 */
+  readonly unitPrice?: number;
 }
 
 interface OrderRow {
@@ -100,6 +102,7 @@ interface OrderLineRow {
   entered_unit: string | null;
   fulfilled_qty: number | null;
   serials: string | null;
+  unit_price: number | null;
 }
 
 interface ConflictRow {
@@ -205,8 +208,8 @@ export class OrderView {
             env.createdAt,
           );
         const insertLine = this.db.prepare(
-          `INSERT INTO wms_order_line (id, workspace_id, order_id, sku_id, location_id, batch_no, batch_expiry_date, quantity, entered_qty, entered_unit, serials)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          `INSERT INTO wms_order_line (id, workspace_id, order_id, sku_id, location_id, batch_no, batch_expiry_date, quantity, entered_qty, entered_unit, serials, unit_price)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         );
         for (const line of p.lines) {
           // 行 id 由 orderId+skuId+locationId+batchNo 四段派生（M11）：同一事件重放
@@ -225,6 +228,7 @@ export class OrderView {
             line.enteredQty ?? null,
             line.enteredUnit ?? null,
             line.serials && line.serials.length > 0 ? JSON.stringify(line.serials) : null,
+            line.unitPrice ?? null,
           );
         }
         break;
@@ -256,8 +260,8 @@ export class OrderView {
             .prepare(`DELETE FROM wms_order_line WHERE workspace_id = ? AND order_id = ?`)
             .run(this.workspaceId, p.orderId);
           const insertLine = this.db.prepare(
-            `INSERT INTO wms_order_line (id, workspace_id, order_id, sku_id, location_id, batch_no, batch_expiry_date, quantity, entered_qty, entered_unit, serials)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO wms_order_line (id, workspace_id, order_id, sku_id, location_id, batch_no, batch_expiry_date, quantity, entered_qty, entered_unit, serials, unit_price)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           );
           for (const line of p.lines) {
             const locationId = line.locationId ?? DEFAULT_LOCATION_ID;
@@ -274,6 +278,7 @@ export class OrderView {
               line.enteredQty ?? null,
               line.enteredUnit ?? null,
               line.serials && line.serials.length > 0 ? JSON.stringify(line.serials) : null,
+              line.unitPrice ?? null,
             );
           }
         }
@@ -499,7 +504,7 @@ export class OrderView {
   lines(orderId: string): OrderLineRecord[] {
     const rows = this.db
       .prepare<unknown[], OrderLineRow>(
-        `SELECT sku_id, location_id, batch_no, batch_expiry_date, quantity, entered_qty, entered_unit, fulfilled_qty, serials FROM wms_order_line WHERE workspace_id = ? AND order_id = ? ORDER BY rowid`,
+        `SELECT sku_id, location_id, batch_no, batch_expiry_date, quantity, entered_qty, entered_unit, fulfilled_qty, serials, unit_price FROM wms_order_line WHERE workspace_id = ? AND order_id = ? ORDER BY rowid`,
       )
       .all(this.workspaceId, orderId) as unknown as OrderLineRow[];
     return rows.map((r) => {
@@ -514,6 +519,7 @@ export class OrderView {
         enteredUnit: r.entered_unit,
         fulfilledQty: r.fulfilled_qty,
         ...(serials ? { serials } : {}),
+        ...(r.unit_price != null ? { unitPrice: r.unit_price } : {}),
       };
     });
   }

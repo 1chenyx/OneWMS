@@ -1,7 +1,9 @@
-import { Typography } from 'antd';
+import type { ProfileSnapshot } from '@one/core';
+import { useProfileSnapshot } from '../api/hooks';
 import type { Order, Picking } from '../api/client';
-import { printTd, printTh } from './table-style';
-import { fmtQty, fmtQtyEntered } from '../lib/format';
+import { fmtMoney, fmtPrice, fmtQty, fmtQtyEntered, orderAmount } from '../lib/format';
+import { formatPrintTime, readTemplate, type PrintDoc } from '../lib/print-template';
+import { DocumentSheet } from './print-template-view';
 
 /** 出入库单纸张标题。弹窗标题和纸面抬头共用，避免两处文案漂移。 */
 export function orderPrintTitle(order: Order): string {
@@ -19,92 +21,85 @@ function pickingStateLabel(state: string): string {
   return '已取消';
 }
 
-/** 出入库单纸面。弹窗预览和打印根渲染同一份。 */
-export function OrderPrintSheet({ order }: { order: Order }) {
-  const inbound = order.direction === 'in';
-  return (
-    <div style={{ maxWidth: 720 }}>
-      <Typography.Title level={4} style={{ marginTop: 0 }}>
-        {orderPrintTitle(order)}
-      </Typography.Title>
-      <div style={{ fontSize: 12, color: '#444', marginBottom: 8 }}>
-        创建时间：{order.createdAt.slice(0, 19).replace('T', ' ')}
-        {order.returnOfOrderNo ? `　原单号：${order.returnOfOrderNo}` : ''}
-        {order.expectedAt ? `　预计到货：${order.expectedAt}` : ''}
-        {order.partnerName ? `　往来单位：${order.partnerName}` : ''}
-        {order.note ? `　备注：${order.note}` : ''}
-      </div>
-      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
-        <thead>
-          <tr>
-            <th style={printTh}>SKU</th>
-            <th style={printTh}>名称</th>
-            <th style={printTh}>数量</th>
-            <th style={printTh}>批次</th>
-            {inbound ? <th style={printTh}>效期</th> : null}
-            <th style={printTh}>{inbound ? '目标库位' : '库位'}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {order.lines.map((l, i) => (
-            <tr key={`${l.skuCode}#${i}`}>
-              <td style={printTd}>{l.skuCode}</td>
-              <td style={printTd}>{l.name}</td>
-              <td style={{ ...printTd, textAlign: 'right' }}>{fmtQtyEntered(l)}</td>
-              <td style={printTd}>{l.batchNo ?? '-'}</td>
-              {inbound ? <td style={printTd}>{l.batchExpiryDate ?? '-'}</td> : null}
-              <td style={printTd}>{l.locationCode ?? '-'}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <div style={{ marginTop: 32, fontSize: 12 }}>签收人签字：______________　　日期：______________</div>
-    </div>
-  );
+const ORDER_STATE: Record<string, string> = {
+  created: '已创建',
+  received: '已收货',
+  picking: '拣货中',
+  shipped: '已发货',
+  done: '已完成',
+  canceled: '已取消',
+};
+
+function workflowState(snapshot: ProfileSnapshot | undefined, workflowId: string, state: string): string {
+  const label = snapshot?.workflows[workflowId]?.states?.find((item) => item.id === state)?.label;
+  return label ?? ORDER_STATE[state] ?? state;
 }
 
-/** 拣货单纸面。行按建议库位排序，和现场走动顺序一致。 */
+export function orderToPrintDoc(order: Order, stateLabel: string): PrintDoc {
+  const total = orderAmount(order.lines);
+  return {
+    fields: {
+      title: orderPrintTitle(order),
+      orderNo: order.orderNo,
+      createdAt: formatPrintTime(order.createdAt),
+      state: stateLabel,
+      partnerName: order.partnerName ?? '',
+      partnerCode: order.partnerCode ?? '',
+      returnOfOrderNo: order.returnOfOrderNo ?? '',
+      expectedAt: order.expectedAt ?? '',
+      note: order.note ?? '',
+    },
+    lines: order.lines.map((line) => ({
+      skuCode: line.skuCode,
+      name: line.name,
+      quantity: fmtQtyEntered(line),
+      unitPrice: typeof line.unitPrice === 'number' ? fmtPrice(line.unitPrice) : '',
+      amount: typeof line.amount === 'number' ? fmtMoney(line.amount) : '',
+      batchNo: line.batchNo ?? '-',
+      batchExpiryDate: line.batchExpiryDate ?? '-',
+      locationCode: line.locationCode ?? '-',
+      serials: line.serials && line.serials.length > 0 ? line.serials.join('、') : '',
+    })),
+    totals: { amount: total == null ? '' : `${fmtMoney(total)}（单价按基本单位）` },
+  };
+}
+
+export function pickingToPrintDoc(picking: Picking): PrintDoc {
+  return {
+    fields: {
+      title: pickingPrintTitle(picking),
+      pickingNo: picking.pickingNo,
+      orderNos: [...new Set(picking.lines.map((line) => line.orderNo))].join('、') || '-',
+      createdAt: formatPrintTime(picking.createdAt),
+      state: pickingStateLabel(picking.state),
+      note: picking.note ?? '',
+    },
+    lines: picking.lines.map((line) => ({
+      mark: '□',
+      skuCode: line.skuCode,
+      skuName: line.skuName,
+      suggestedLocationCode: line.suggestedLocationCode,
+      suggestedBatchNo: line.suggestedBatchNo,
+      qtyToPick: fmtQty(line.qtyToPick, line.unit),
+      pickedQty: fmtQty(line.pickedQty, line.unit),
+      orderNo: line.orderNo,
+    })),
+    totals: {},
+  };
+}
+
+/** 出入库单纸面。版式来自打印设置，没改过就用内置。 */
+export function OrderPrintSheet({ order }: { order: Order }) {
+  const snapshot = useProfileSnapshot();
+  const kind = order.direction === 'in' ? 'order.in' : 'order.out';
+  const template = readTemplate(snapshot.data?.modules['core.wms']?.settings, kind);
+  const stateLabel = workflowState(snapshot.data, order.direction === 'in' ? 'inbound' : 'outbound', order.state);
+  return <DocumentSheet template={template} doc={orderToPrintDoc(order, stateLabel)} />;
+}
+
+/** 拣货单纸面。行按版式里的排序字段排，内置版式按建议库位。 */
 export function PickingPrintSheet({ picking }: { picking: Picking }) {
-  const lines = [...picking.lines].sort((a, b) =>
-    (a.suggestedLocationCode ?? '').localeCompare(b.suggestedLocationCode ?? ''),
-  );
-  return (
-    <div style={{ maxWidth: 720 }}>
-      <Typography.Title level={4} style={{ marginTop: 0 }}>
-        {pickingPrintTitle(picking)}
-      </Typography.Title>
-      <div style={{ fontSize: 12, color: '#444', marginBottom: 8 }}>
-        关联出库单：{[...new Set(picking.lines.map((l) => l.orderNo))].join('、') || '-'}
-        　创建时间：{picking.createdAt.slice(0, 19).replace('T', ' ')}
-        　状态：{pickingStateLabel(picking.state)}
-      </div>
-      <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
-        <thead>
-          <tr>
-            <th style={printTh}>拣</th>
-            <th style={printTh}>SKU</th>
-            <th style={printTh}>名称</th>
-            <th style={printTh}>建议库位</th>
-            <th style={printTh}>建议批次</th>
-            <th style={printTh}>应拣</th>
-            <th style={printTh}>已拣</th>
-          </tr>
-        </thead>
-        <tbody>
-          {lines.map((l) => (
-            <tr key={l.id}>
-              <td style={printTd}>□</td>
-              <td style={printTd}>{l.skuCode}</td>
-              <td style={printTd}>{l.skuName}</td>
-              <td style={printTd}>{l.suggestedLocationCode ?? '-'}</td>
-              <td style={printTd}>{l.suggestedBatchNo ?? '-'}</td>
-              <td style={{ ...printTd, textAlign: 'right' }}>{fmtQty(l.qtyToPick, l.unit)}</td>
-              <td style={{ ...printTd, textAlign: 'right' }}>{fmtQty(l.pickedQty, l.unit)}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
-      <div style={{ marginTop: 32, fontSize: 12 }}>拣货人签字：______________　　日期：______________</div>
-    </div>
-  );
+  const snapshot = useProfileSnapshot();
+  const template = readTemplate(snapshot.data?.modules['core.wms']?.settings, 'picking');
+  return <DocumentSheet template={template} doc={pickingToPrintDoc(picking)} />;
 }

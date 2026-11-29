@@ -24,7 +24,7 @@ import PageHeader from '../components/PageHeader';
 import ReplenishModal from '../components/ReplenishModal';
 import { InventorySheetPort } from '../components/sheet-specs';
 import { serverPagination, monoCell, numCell } from '../components/table-style';
-import { fmtQty, fmtUnitWithPackages } from '../lib/format';
+import { fmtMoney, fmtPrice, fmtQty, fmtUnitWithPackages } from '../lib/format';
 import { findScanTarget, packageHint, parseDeltaText } from '../lib/scan';
 import { downloadXlsx, xlsxName } from '../lib/sheet';
 import { downloadCsv, fileStamp, toCsv } from '../lib/csv';
@@ -132,6 +132,7 @@ export default function InventoryPage() {
   };
 
   const reservationOn = snapshot.data?.modules['module.reservation']?.enabled === true;
+  const priceOn = snapshot.data?.modules['module.price']?.enabled === true;
   const replenishOn = snapshot.data?.modules['module.replenish']?.enabled === true;
   const showReserved =
     reservationOn ||
@@ -185,7 +186,16 @@ export default function InventoryPage() {
       if (!page.hasMore || page.rows.length === 0) break;
     }
     const withReserved = reservationOn || all.some((r) => (r.reserved ?? 0) > 0);
-    const headers = ['编码', '名称', '当前余量', '冻结量', ...(withReserved ? ['预占'] : []), '可用量', '安全库存'];
+    const headers = [
+      '编码',
+      '名称',
+      '当前余量',
+      '冻结量',
+      ...(withReserved ? ['预占'] : []),
+      '可用量',
+      '安全库存',
+      ...(priceOn ? ['成本价', '库存金额'] : []),
+    ];
     return {
       headers,
       rows: all.map((r) => [
@@ -196,6 +206,7 @@ export default function InventoryPage() {
         ...(withReserved ? [r.reserved ?? 0] : []),
         r.available,
         r.reorderPoint,
+        ...(priceOn ? [r.costPrice ?? '', r.stockValue ?? ''] : []),
       ]),
     };
   };
@@ -283,6 +294,28 @@ export default function InventoryPage() {
       sorter: (a, b) => a.reorderPoint - b.reorderPoint,
       render: (v: number) => (v > 0 ? v : <Typography.Text type="secondary">-</Typography.Text>),
     },
+    ...(priceOn
+      ? [
+          {
+            title: '成本价',
+            dataIndex: 'costPrice',
+            key: 'costPrice',
+            align: 'right' as const,
+            onCell: numCell,
+            render: (v: number | undefined) =>
+              typeof v === 'number' ? fmtPrice(v) : <Typography.Text type="secondary">-</Typography.Text>,
+          },
+          {
+            title: '库存金额',
+            dataIndex: 'stockValue',
+            key: 'stockValue',
+            align: 'right' as const,
+            onCell: numCell,
+            render: (v: number | undefined) =>
+              typeof v === 'number' ? fmtMoney(v) : <Typography.Text type="secondary">-</Typography.Text>,
+          },
+        ]
+      : []),
     {
       title: '操作',
       key: 'actions',
@@ -391,7 +424,7 @@ export default function InventoryPage() {
             {replenishOn ? <Button onClick={() => setReplenishOpen(true)}>生成补货单</Button> : null}
             <Button loading={exporting} onClick={() => doExport('csv')}>导出 CSV</Button>
             <Button loading={exporting} onClick={() => doExport('xlsx')}>导出 Excel</Button>
-            <InventorySheetPort reservationOn={reservationOn} />
+            <InventorySheetPort reservationOn={reservationOn} priceOn={priceOn} />
             <Button type="primary" icon={<EditOutlined />} onClick={() => openAdjust(null)}>
               库存调整
             </Button>

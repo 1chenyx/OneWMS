@@ -101,6 +101,9 @@ const FIELD: Record<string, string> = {
   barcode: '条码',
   unit: '单位',
   reorderPoint: '安全库存',
+  costPrice: '成本价',
+  salePrice: '售价',
+  unitPrice: '单价',
   quantity: '数量',
   delta: '调整量',
   orderNo: '单号',
@@ -401,6 +404,10 @@ function extraSku(args: Record<string, unknown>, payload: Record<string, unknown
   if (unit) lines.push(`单位 ${unit}`);
   if (barcode) lines.push(`条码 ${barcode}`);
   if (point && point !== '0') lines.push(`安全库存 ${point}`);
+  const cost = textOf(args, payload, 'costPrice');
+  const sale = textOf(args, payload, 'salePrice');
+  if (cost) lines.push(`成本价 ${cost}`);
+  if (sale) lines.push(`售价 ${sale}`);
   return lines;
 }
 

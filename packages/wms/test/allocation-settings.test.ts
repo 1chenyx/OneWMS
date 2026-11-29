@@ -97,6 +97,7 @@ describe('设置种子与兜底（M13）', () => {
       specifiedLocationConstraint: 'prefer',
       putawayCapacity: 'off',
       numbering: {},
+      printTemplates: {},
     });
   });
 

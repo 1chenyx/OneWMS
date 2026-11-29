@@ -69,7 +69,7 @@ export default function ProductFormModal({
           // unit / packages 显式传（空串 / [] = 清空）；原样重发幂等，不甩开继承语义
           body: { name: values.name as string, specDims, unit, packages },
         });
-        message.success(`商品 ${product.productCode} 已更新`);
+        message.success(`规格款 ${product.productCode} 已更新`);
       } else {
         const productCode = filledCode(values.productCode);
         const created = await create.mutateAsync({
@@ -79,7 +79,7 @@ export default function ProductFormModal({
           ...(unit ? { unit } : {}),
           ...(packages.length ? { packages } : {}),
         });
-        message.success(`商品 ${created.productCode} 已创建`);
+        message.success(`规格款 ${created.productCode} 已创建`);
       }
       onClose();
     } catch (e) {
@@ -91,7 +91,7 @@ export default function ProductFormModal({
 
   return (
     <Modal
-      title={editing ? `编辑商品 · ${product.productCode}` : '新建商品'}
+      title={editing ? `编辑规格款 · ${product.productCode}` : '新建规格款'}
       open={open}
       onCancel={onClose}
       onOk={() => form.submit()}
@@ -104,10 +104,10 @@ export default function ProductFormModal({
         {!editing ? (
           <Form.Item
             name="productCode"
-            label="商品编码"
+            label="编码"
             extra="已填入建议编号，可以改。留空则按编号规则生成（如 PRD-0001）。"
           >
-            <Input placeholder="如 T-SHIRT（全库唯一；生成的 SKU 编码会以它为前缀）" />
+            <Input placeholder="如 T-SHIRT（全库唯一；生成的货品编码会以它为前缀）" />
           </Form.Item>
         ) : null}
         <Form.Item name="name" label="名称" rules={[{ required: true, message: '请输入名称' }]}>
@@ -142,7 +142,7 @@ export default function ProductFormModal({
           extra={
             editing
               ? '整体替换：删掉已挂 SKU 在用的维度或取值会被拒绝；加维度要先给已挂 SKU 补上取值。'
-              : '不填 = 无维度（只作归组）。填了之后每个规格组合是一个 SKU，可在商品页按矩阵批量生成。'
+              : '不填 = 无维度（只作归组）。填了之后每个规格组合是一条货品，可在本页按矩阵批量生成。'
           }
           style={{ marginBottom: 0 }}
         >

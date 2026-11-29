@@ -41,7 +41,7 @@ import { ApiError } from '../api/request';
  *
  * 两块内容：
  *  - 用户：谁能登录、挂哪个角色、启用还是停用；
- *  - 角色：四类权限对象（页面 / 工具读写 / 配置确认 / 报表导出）的授权模式清单。
+ *  - 角色：页面、工具读写、仓库配置、对接配置、报表导出。对接和仓库配置互不包含。
  * 内置四个角色可以改授权但不能删——它是新用户的回落面。
  */
 
@@ -52,6 +52,8 @@ const GRANT_SUGGESTIONS = [
   'tool.write:*',
   'config.propose',
   'config.confirm',
+  'integration.propose',
+  'integration.confirm',
   'report.export:*',
 ];
 
@@ -167,7 +169,7 @@ export default function UsersPage() {
                   showIcon
                   style={{ marginBottom: 12 }}
                   message="授权用模式串，* 是通配"
-                  description="四类权限对象：page:{页面} / tool.read:{工具} 与 tool.write:{工具} / config.propose 与 config.confirm / report.export:{报表}。单独一条 * 表示全部。"
+                  description="页面 page:{页面}；工具 tool.read:{工具} 与 tool.write:{工具}；仓库配置 config.propose 与 config.confirm；对接配置 integration.propose 与 integration.confirm；报表 report.export:{报表}。对接和仓库配置互不包含。单独一条 * 表示全部。"
                 />
                 <Table
                   rowKey="id"

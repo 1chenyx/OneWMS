@@ -12,6 +12,7 @@ import {
   getLocationDistribution,
   getOrderStats,
 } from '../src/index.js';
+import { allowDirectShip } from './direct-ship.js';
 
 /**
  * 运营看板查询（M21）——五维度各自独立的纯读组装。
@@ -240,6 +241,52 @@ describe('运营看板：库存结构', () => {
     expect(brief.lowStock).toHaveLength(8);
     expect(full.lowStock.map((row) => row.skuCode)).toEqual(['L-9', 'L-8', 'L-7', 'L-6', 'L-5', 'L-4', 'L-3', 'L-2', 'L-1']);
     expect(brief.lowStock.map((row) => row.skuCode)).toEqual(full.lowStock.slice(0, 8).map((row) => row.skuCode));
+  });
+
+  it('库存金额按当前成本，今日金额按已入账数量，上架和调整不计', async () => {
+    await ws.tools.invoke('wms.sku.create', { skuCode: 'A-1', name: '螺丝', costPrice: 2.5, salePrice: 9 });
+    await ws.tools.invoke('wms.sku.create', { skuCode: 'B-2', name: '无价' });
+    await ws.tools.invoke('wms.location.create', { locationCode: 'A-01', name: '货架' });
+    const inbound = (await ws.tools.invoke('wms.order.create', {
+      direction: 'in',
+      lines: [{ skuCode: 'A-1', quantity: 10 }],
+    })) as { orderNo: string };
+    await ws.tools.invoke('wms.order.transition', { orderNo: inbound.orderNo, to: 'received' });
+    await ws.tools.invoke('wms.order.putaway', {
+      orderNo: inbound.orderNo,
+      targets: [{ skuCode: 'A-1', toLocationCode: 'A-01', quantity: 10 }],
+    });
+    await ws.tools.invoke('wms.order.transition', { orderNo: inbound.orderNo, to: 'done' });
+    await ws.tools.invoke('wms.inventory.adjust', { skuCode: 'A-1', delta: 4, reason: '期初' });
+    await ws.tools.invoke('wms.inventory.adjust', { skuCode: 'B-2', delta: 100, reason: '期初' });
+
+    const afterIn = getDashboardStock(ws);
+    expect(afterIn.stockValue).toBe(35);
+    expect(afterIn.todayInboundAmount).toBe(25);
+    expect(afterIn.todayOutboundAmount).toBe(0);
+
+    allowDirectShip(ws);
+    const outbound = (await ws.tools.invoke('wms.order.create', {
+      direction: 'out',
+      lines: [{ skuCode: 'A-1', quantity: 4 }],
+    })) as { orderNo: string };
+    await ws.tools.invoke('wms.order.transition', { orderNo: outbound.orderNo, to: 'shipped' });
+
+    const afterOut = getDashboardStock(ws);
+    expect(afterOut.todayInboundAmount).toBe(25);
+    expect(afterOut.todayOutboundAmount).toBe(36);
+    expect(afterOut.stockValue).toBe(25);
+  });
+
+  it('价格模块关着时不返回金额', async () => {
+    const patch = [{ op: 'replace' as const, path: '/modules/module.price/enabled', value: false }];
+    const { proposalId } = ws.profile.propose('user:tester', patch, '关掉价格');
+    ws.profile.confirm(proposalId, 'user:tester');
+    await ws.tools.invoke('wms.sku.create', { skuCode: 'A-1', name: '螺丝' });
+    const focus = getDashboardStock(ws);
+    expect(focus.stockValue).toBeNull();
+    expect(focus.todayInboundAmount).toBeNull();
+    expect(focus.todayOutboundAmount).toBeNull();
   });
 });
 

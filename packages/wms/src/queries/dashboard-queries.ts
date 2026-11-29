@@ -1,5 +1,6 @@
 import type { WmsWorkspace } from '../wms.js';
 import { readWmsSettings } from '../config/wms-settings.js';
+import { priceEnabled } from '../state/price-policy.js';
 import { getExpiryBoard, listHoldRows, listInventorySummary, listLedger } from './inventory-queries.js';
 
 /**
@@ -249,6 +250,15 @@ export interface DashboardStockFocus {
   lowStock: DashboardLowStock[];
   topSkus: DashboardSkuRank[];
   holds: DashboardHoldBrief[];
+  /**
+   * 库存金额 = 各 SKU 余量 × 当前成本价，到分。没标成本的不计。
+   * 价格模块关着时是 null。
+   */
+  stockValue: number | null;
+  /** 今天（UTC 日）已入账的入库金额。上架移位不计。价格模块关着时是 null。 */
+  todayInboundAmount: number | null;
+  /** 今天（UTC 日）已入账的出库金额。价格模块关着时是 null。 */
+  todayOutboundAmount: number | null;
 }
 
 /**
@@ -273,7 +283,8 @@ export function getDashboardStock(ws: WmsWorkspace, full = false): DashboardStoc
       reason: row.reason,
       createdAt: row.createdAt,
     }));
-  const topSkus = listInventorySummary(ws)
+  const summary = listInventorySummary(ws);
+  const topSkus = summary
     .filter((row) => row.quantity > 0)
     .sort((a, b) => b.quantity - a.quantity || a.skuCode.localeCompare(b.skuCode))
     .slice(0, BOARD_LIMIT)
@@ -286,6 +297,14 @@ export function getDashboardStock(ws: WmsWorkspace, full = false): DashboardStoc
       held: row.held,
       reserved: row.reserved,
     }));
+  const priceOn = priceEnabled(ws);
+  const posted = priceOn ? ws.inventory.postedOrderValueSince(new Date().toISOString().slice(0, 10)) : null;
+  let stockCents = 0;
+  if (priceOn) {
+    for (const row of summary) {
+      if (typeof row.stockValue === 'number') stockCents += Math.round(row.stockValue * 100);
+    }
+  }
   return {
     onHand,
     held,
@@ -295,6 +314,9 @@ export function getDashboardStock(ws: WmsWorkspace, full = false): DashboardStoc
     lowStock: full ? lowStock : lowStock.slice(0, BOARD_LIMIT),
     topSkus,
     holds,
+    stockValue: priceOn ? stockCents / 100 : null,
+    todayInboundAmount: posted?.inbound ?? null,
+    todayOutboundAmount: posted?.outbound ?? null,
   };
 }
 

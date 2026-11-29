@@ -12,16 +12,17 @@ import { skuLabel } from '../api/client';
 import type { Product, Sku } from '../api/client';
 import { rowsOf, totalOf, useListPage, type ListPage } from '../api/page';
 import ProductFormModal from '../components/ProductFormModal';
+import SkuFormModal from '../components/SkuFormModal';
 import VariantMatrixModal from '../components/VariantMatrixModal';
 import PageHeader from '../components/PageHeader';
 import { serverPagination, monoCell } from '../components/table-style';
 
 /**
- * 商品管理页（多规格 SPU）——SKU 的上一级归组。
- * 一行一个商品：编码 / 名称 / 规格维度 / 挂靠 SKU 数 / 状态。
- * 展开行下钻该商品下的规格 SKU（/api/skus?productCode=），
- * 「按规格生成 SKU」把维度的笛卡尔积摊开批量建档。
- * 商品本身不记库存：条码、单位、安全库存都在 SKU 上，所以这里没有那些列。
+ * 规格款页（多规格 SPU）——货品的上一级归组，只在有颜色、尺码时使用。
+ * 一行一个规格款：编码 / 名称 / 规格维度 / 挂靠货品数 / 状态。
+ * 展开行下钻该款下的货品（/api/skus?productCode=），编辑打开货品档案同一份表单。
+ * 「按规格生成货品」把维度的笛卡尔积摊开批量建档。
+ * 规格款本身不记库存：条码、单位、安全库存都在货品上，所以这里没有那些列。
  */
 export default function ProductsPage() {
   const [query, setQuery] = useState('');
@@ -80,7 +81,7 @@ export default function ProductsPage() {
         ),
     },
     {
-      title: 'SKU 数',
+      title: '货品数',
       dataIndex: 'skuCount',
       key: 'skuCount',
       width: 90,
@@ -105,7 +106,7 @@ export default function ProductsPage() {
           <>
             {r.specDims.length > 0 && !archived ? (
               <Button size="small" icon={<AppstoreAddOutlined />} onClick={() => setMatrix(r)}>
-                按规格生成 SKU
+                按规格生成货品
               </Button>
             ) : null}{' '}
             <Button
@@ -120,16 +121,16 @@ export default function ProductsPage() {
             </Button>{' '}
             {archived ? (
               <Popconfirm
-                title="恢复这个商品？"
-                description="恢复后重新出现在商品列表，SKU 可以继续挂规格"
+                title="恢复这个规格款？"
+                description="恢复后重新出现在规格款列表，可以继续往下面挂货品"
                 onConfirm={() => toggleArchive(r)}
               >
                 <Button size="small">恢复</Button>
               </Popconfirm>
             ) : (
               <Popconfirm
-                title="停用这个商品？"
-                description="商品列表隐藏、SKU 不能再挂到它下面；已挂 SKU 与库存照常出入库，可随时恢复"
+                title="停用这个规格款？"
+                description="规格款列表隐藏，不能再往下面挂货品；已挂货品与库存照常出入库，可随时恢复"
                 onConfirm={() => toggleArchive(r)}
               >
                 <Button size="small" danger>
@@ -149,8 +150,8 @@ export default function ProductsPage() {
       style={{ display: 'flex', flexDirection: 'column', gap: 16, flex: 1, minHeight: 0 }}
     >
       <PageHeader
-        title="商品（多规格）"
-        subtitle="SKU 的上一级归组：一个商品定义规格维度，每个规格组合是一个 SKU（库存与单据都记在 SKU 上）"
+        title="规格款"
+        subtitle="只在有颜色、尺码时使用。一个规格款定义维度，每个规格组合是一条货品。库存和单据都记在货品上"
         extra={
           <>
             <Input.Search
@@ -170,7 +171,7 @@ export default function ProductsPage() {
                 setFormOpen(true);
               }}
             >
-              新建商品
+              新建规格款
             </Button>
           </>
         }
@@ -194,7 +195,7 @@ export default function ProductsPage() {
           locale={{
             emptyText: query
               ? '没有匹配的商品'
-              : '还没有商品。单规格商品直接在「SKU 管理」建档即可，多规格才需要在这里先建商品',
+              : '还没有规格款。没有颜色尺码的货直接在「货品档案」建档；有规格时先在这里建款，再按规格生成货品',
           }}
         />
         <ProductFormModal open={formOpen} onClose={() => setFormOpen(false)} product={editing} />
@@ -204,11 +205,12 @@ export default function ProductsPage() {
   );
 }
 
-/** 展开行：该商品下挂的规格 SKU（启用档）。挂在 ['skus'] queryKey 前缀下，建/改 SKU 后自动刷新 */
+/** 展开行：该规格款下挂的货品（启用档）。编辑打开货品档案同一份表单。挂在 ['skus'] 前缀下，建/改后自动刷新 */
 function ProductSkuPanel({ productCode }: { productCode: string }) {
   const { data: skus, isLoading } = useProductSkus(productCode);
+  const [editing, setEditing] = useState<Sku | null>(null);
   const columns: ColumnsType<Sku> = [
-    { title: 'SKU 编码', dataIndex: 'skuCode', key: 'skuCode', onCell: monoCell },
+    { title: '编码', dataIndex: 'skuCode', key: 'skuCode', onCell: monoCell },
     { title: '名称 · 规格', key: 'label', render: (_, r) => skuLabel(r) },
     {
       title: '条码',
@@ -217,15 +219,28 @@ function ProductSkuPanel({ productCode }: { productCode: string }) {
       onCell: monoCell,
       render: (v: string | null) => v ?? <Typography.Text type="secondary">-</Typography.Text>,
     },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 90,
+      render: (_, r) => (
+        <Button size="small" icon={<EditOutlined />} onClick={() => setEditing(r)}>
+          编辑
+        </Button>
+      ),
+    },
   ];
   return (
-    <Table<Sku>
-      rowKey="id"
-      size="small"
-      columns={columns}
-      dataSource={skus ?? []}
-      loading={isLoading}
-      pagination={false}
-    />
+    <>
+      <Table<Sku>
+        rowKey="id"
+        size="small"
+        columns={columns}
+        dataSource={skus ?? []}
+        loading={isLoading}
+        pagination={false}
+      />
+      {editing ? <SkuFormModal open onClose={() => setEditing(null)} sku={editing} /> : null}
+    </>
   );
 }

@@ -272,6 +272,60 @@ body {
   margin-bottom: 0;
 }
 
+/* 货品编辑：按段排，成对的字段并排。保存按钮留在弹窗脚，正文过长才滚。 */
+.sku-editor .ant-form-item {
+  margin-bottom: 12px;
+}
+
+.sku-editor-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 16px;
+}
+
+.sku-editor-span {
+  grid-column: 1 / -1;
+}
+
+.sku-editor-section {
+  margin: 0 0 18px;
+}
+
+.sku-editor-section-title {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 0 0 10px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.sku-editor-section-hint {
+  font-weight: 400;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.sku-editor-inherit {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--raised);
+}
+
+.sku-editor .sku-editor-code.ant-input {
+  font-family: var(--mono);
+  color: var(--ink);
+}
+
 @media print {
   html,
   body,

@@ -59,6 +59,7 @@ function orderSnapshot(
       batchNo: line.batchNo,
       ...(line.batchExpiryDate ? { batchExpiryDate: line.batchExpiryDate } : {}),
       ...(line.unit ? { unit: line.unit } : {}),
+      ...(typeof line.unitPrice === 'number' ? { unitPrice: line.unitPrice, amount: line.amount } : {}),
     })),
   };
   if (env.type === 'wms.order.state_changed') {
@@ -90,6 +91,8 @@ function skuSnapshot(ws: WmsWorkspace, payload: Record<string, unknown>): Snapsh
   };
   if (sku.barcode) value.barcode = sku.barcode;
   if (sku.unit) value.unit = sku.unit;
+  if (typeof sku.costPrice === 'number') value.costPrice = sku.costPrice;
+  if (typeof sku.salePrice === 'number') value.salePrice = sku.salePrice;
   return { ok: true, value };
 }
 

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { OneCore } from '@one/core';
 import { WmsDomain } from '@one/wms';
 import {
+  AGENT_CATALOG_REVISION,
   AI_MODULE_ID,
   aiModuleManifest,
   builtinAgentDefs,
@@ -9,7 +10,7 @@ import {
 } from '../src/index.js';
 
 /**
- * Agent 定义契约（M16）：内置三件套的工具矩阵、readAgentDefs 的
+ * Agent 定义契约（M16）：内置助手的工具矩阵、readAgentDefs 的
  * 配置面读取 / 脏面窄化 / 内置兜底，以及「定义走慢通道」的完整闭环
  * （install 种子 default:[] 使 replace 路径可用——本套件顺带验证）。
  */
@@ -26,15 +27,26 @@ afterEach(() => {
   core.close();
 });
 
-describe('builtinAgentDefs：内置三件套工具矩阵', () => {
-  it('general = 全量 − profile.propose；readonly = 仅 read；config = read + propose', () => {
+describe('builtinAgentDefs：内置助手工具矩阵', () => {
+  it('general 去掉配置提议和对接写；readonly 仅 read；config 是 read + propose；integration 只管对接', () => {
     const all = ws.tools.list();
     const readIds = all.filter((t) => t.permission === 'read').map((t) => t.id);
+    const integrationWrites = new Set(['integration.propose', 'integration.code.bind', 'integration.code.unbind']);
     const defOf = (id: string) => builtinAgentDefs(all).find((d) => d.id === id)!;
 
-    expect(defOf('general').tools).toEqual(all.map((t) => t.id).filter((id) => id !== 'profile.propose'));
+    expect(defOf('general').tools).toEqual(
+      all.map((t) => t.id).filter((id) => id !== 'profile.propose' && !integrationWrites.has(id)),
+    );
     expect(defOf('readonly').tools).toEqual(readIds);
     expect(defOf('config').tools).toEqual([...readIds, 'profile.propose']);
+    expect(defOf('config').tools).not.toContain('integration.propose');
+    expect(defOf('config').tools).not.toContain('integration.code.bind');
+    expect(defOf('integration').tools).toContain('integration.propose');
+    expect(defOf('integration').tools).toContain('integration.code.bind');
+    expect(defOf('integration').tools).toContain('profile.module.query');
+    expect(defOf('integration').tools).not.toContain('profile.propose');
+    expect(defOf('integration').tools).not.toContain('wms.order.create');
+    expect(defOf('integration').tools).not.toContain('wms.inventory.adjust');
     // 全部带人设与非空标识（装配的前提）
     for (const d of builtinAgentDefs(all)) {
       expect(d.systemPrompt.trim().length).toBeGreaterThan(0);
@@ -44,20 +56,27 @@ describe('builtinAgentDefs：内置三件套工具矩阵', () => {
 });
 
 describe('readAgentDefs：配置面 / 兜底', () => {
-  it('未装 core.ai（未配置）→ 内置三件套', () => {
-    expect(readAgentDefs(ws).map((d) => d.id)).toEqual(['general', 'readonly', 'config']);
+  it('未装 core.ai（未配置）→ 内置四件套', () => {
+    expect(readAgentDefs(ws).map((d) => d.id)).toEqual(['general', 'readonly', 'config', 'integration']);
   });
 
   it('装 core.ai 后 settings.agents=[]（install 种子 default:[]）→ 仍内置，且 replace 路径可用', async () => {
     ws.modules.install(aiModuleManifest(), { actor: `module:${AI_MODULE_ID}@local` });
     // 种子写入了 agents 键（空清单 = 内置兜底）
-    expect(readAgentDefs(ws).map((d) => d.id)).toEqual(['general', 'readonly', 'config']);
+    expect(readAgentDefs(ws).map((d) => d.id)).toEqual(['general', 'readonly', 'config', 'integration']);
 
     // 慢通道整体 replace（键在场——manifest default:[] 的意义所在）
     const custom = [{ id: 'inspector', name: '质检助手', description: '', systemPrompt: '你是质检助手。', tools: ['wms.inventory.expiring'] }];
+    // 盖上清单版本：保存后的自定义清单保持原样。没盖章时缺席的系统对接助手会被补上。
     const r = (await ws.tools.invoke(
       'profile.propose',
-      { patch: [{ op: 'replace', path: `/modules/${AI_MODULE_ID}/settings/agents`, value: custom }], note: '自定义助手' },
+      {
+        patch: [
+          { op: 'replace', path: `/modules/${AI_MODULE_ID}/settings/agents`, value: custom },
+          { op: 'add', path: `/modules/${AI_MODULE_ID}/settings/agentCatalogRevision`, value: AGENT_CATALOG_REVISION },
+        ],
+        note: '自定义助手',
+      },
       'user:test',
     )) as { proposalId: string };
     ws.profile.confirm(r.proposalId, 'user:test');
@@ -71,9 +90,20 @@ describe('readAgentDefs：配置面 / 兜底', () => {
   it('脏面窄化：非法项丢弃 / 重复 id 保留先到 / 全非法回退内置', async () => {
     ws.modules.install(aiModuleManifest(), { actor: `module:${AI_MODULE_ID}@local` });
     const write = async (value: unknown) => {
+      const settings = ws.profile.getSnapshot().modules[AI_MODULE_ID]?.settings ?? {};
+      const revisionOp = Object.prototype.hasOwnProperty.call(settings, 'agentCatalogRevision') ? 'replace' : 'add';
       const r = (await ws.tools.invoke(
         'profile.propose',
-        { patch: [{ op: 'replace', path: `/modules/${AI_MODULE_ID}/settings/agents`, value }] },
+        {
+          patch: [
+            { op: 'replace', path: `/modules/${AI_MODULE_ID}/settings/agents`, value },
+            {
+              op: revisionOp,
+              path: `/modules/${AI_MODULE_ID}/settings/agentCatalogRevision`,
+              value: AGENT_CATALOG_REVISION,
+            },
+          ],
+        },
         'user:test',
       )) as { proposalId: string };
       ws.profile.confirm(r.proposalId, 'user:test');
@@ -99,9 +129,9 @@ describe('readAgentDefs：配置面 / 兜底', () => {
 
     // 清空 / 全非法 → 回退内置（「未配置 = 缺省」的延伸）
     await write([]);
-    expect(readAgentDefs(ws).map((d) => d.id)).toEqual(['general', 'readonly', 'config']);
+    expect(readAgentDefs(ws).map((d) => d.id)).toEqual(['general', 'readonly', 'config', 'integration']);
     await write([{ bad: true }, 42]);
-    expect(readAgentDefs(ws).map((d) => d.id)).toEqual(['general', 'readonly', 'config']);
+    expect(readAgentDefs(ws).map((d) => d.id)).toEqual(['general', 'readonly', 'config', 'integration']);
   });
 
   it('三件套的旧清单是策略子集时，按当前总线补齐，并换上现在的说明', async () => {
@@ -116,13 +146,17 @@ describe('readAgentDefs：配置面 / 兜底', () => {
           ? '查询与出入库操作（默认）'
           : def.id === 'readonly'
             ? '仅查询，不修改任何数据'
-            : '查询 + 起草配置变更提议（由用户确认生效）',
+            : def.id === 'integration'
+              ? '起草外部系统对接，并维护编码对照（确认后生效）'
+              : '查询 + 起草配置变更提议（由用户确认生效）',
       systemPrompt:
         def.id === 'general'
           ? '你是通用仓库助手：可以查询库存、管理 SKU 与单据、执行出入库操作。'
           : def.id === 'readonly'
             ? '你是只读查询助手：只回答关于库存、单据、配置现状的问题，不修改任何数据。'
-            : '你是配置助手：帮助用户查看现状并起草配置变更提议。提议必须由用户亲自确认后才生效。',
+            : def.id === 'integration'
+              ? '你是系统对接助手：只处理外部系统对接。可以查看货品、往来、仓库、库位和当前配置，可以绑定或解除编码对照，可以用 integration.propose 起草连接器配置。提议必须由用户亲自确认后才生效。不要改字段、流程、编号或其他模块，也不要直接修改库存和单据。'
+              : '你是配置助手：帮助用户查看现状并起草配置变更提议。提议必须由用户亲自确认后才生效。',
       tools: def.tools.filter((id) => !drop.has(id)),
     }));
     const proposed = (await ws.tools.invoke(
@@ -170,5 +204,25 @@ describe('readAgentDefs：配置面 / 兜底', () => {
     expect(defs.find((def) => def.id === 'readonly')!.toolGrant).toBe('custom');
     expect(defs.find((def) => def.id === 'config')!.tools).toEqual([]);
     expect(defs.find((def) => def.id === 'config')!.toolGrant).toBe('custom');
+    // 清单还没盖章：缺席的系统对接助手会补上
+    expect(defs.some((def) => def.id === 'integration')).toBe(true);
+  });
+
+  it('清单版本盖章之后，不再把缺席的系统对接助手补回来', async () => {
+    ws.modules.install(aiModuleManifest(), { actor: `module:${AI_MODULE_ID}@local` });
+    const builtins = builtinAgentDefs(ws.tools.list());
+    const kept = builtins.filter((def) => def.id !== 'integration');
+    const proposed = (await ws.tools.invoke(
+      'profile.propose',
+      {
+        patch: [
+          { op: 'replace', path: `/modules/${AI_MODULE_ID}/settings/agents`, value: kept },
+          { op: 'add', path: `/modules/${AI_MODULE_ID}/settings/agentCatalogRevision`, value: 2 },
+        ],
+      },
+      'user:test',
+    )) as { proposalId: string };
+    ws.profile.confirm(proposed.proposalId, 'user:test');
+    expect(readAgentDefs(ws).map((def) => def.id)).toEqual(['general', 'readonly', 'config']);
   });
 });

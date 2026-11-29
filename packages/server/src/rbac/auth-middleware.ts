@@ -1,4 +1,4 @@
-import type { MiddlewareHandler } from 'hono';
+import type { Context, MiddlewareHandler } from 'hono';
 import type { AppContext } from '../context.js';
 import { DEFAULT_SESSION_TIMEOUT_MINUTES, type PublicUser } from './auth-store.js';
 import { hasPermission } from './permissions.js';
@@ -10,8 +10,9 @@ import { hasPermission } from './permissions.js';
  * 只有 profile 里 `modules['module.rbac'].enabled === true` 才拦。
  *
  * 拦的范围只有 `/api/*`，静态资源（含登录页自己）永远放行，否则界面打不开。
- * `/api/sync`（节点间拉取，靠 workspaceId 握手）和 `/api/integrations`
- * （外部系统 webhook，各自带自己的密钥）也不拦——这两条不是人在浏览器里点的。
+ * `/api/sync`（节点间拉取，靠 workspaceId 握手）和
+ * `POST /api/integrations/{连接器}/{路由}`（外部系统 webhook，各自带自己的密钥）
+ * 也不拦——这两条不是人在浏览器里点的。对接的校验和密钥接口要登录，并要对接配置权限。
  *
  * 权限判定分两档：
  *  - 「要登录」：绝大多数端点。登录了就放行，具体能不能改由业务层与工具白名单管。
@@ -43,14 +44,19 @@ const PUBLIC_PREFIXES = [
   '/api/health',
   '/api/connection',
   '/api/sync',
-  '/api/integrations',
   '/api/auth/status',
   '/api/auth/login',
   '/api/auth/bootstrap',
 ] as const;
 
+/** 对方调用的 webhook：两段路径。校验和密钥是一段路径，要登录。 */
+export function isIntegrationWebhookPath(path: string): boolean {
+  return /^\/api\/integrations\/[^/]+\/[^/]+\/?$/.test(path);
+}
+
 export function isPublicPath(path: string): boolean {
   if (!path.startsWith('/api/')) return true; // 静态资源与 SPA 入口
+  if (isIntegrationWebhookPath(path)) return true;
   return PUBLIC_PREFIXES.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
 }
 
@@ -61,25 +67,50 @@ export function isPublicPath(path: string): boolean {
 export function requiredPermission(method: string, path: string, ctx: AppContext): string | null {
   if (path.startsWith('/api/auth/users') || path.startsWith('/api/auth/roles')) return 'page:users';
 
-  // 提案入口在 profile 路由下（POST /api/profile/propose），拍板在 proposals 路由下。
-  // 确认与否决都是「决定慢通道走向」的动作，一律要 config.confirm。
-  if (path === '/api/profile/propose' || path === '/api/profile/propose/') {
-    return 'config.propose';
-  }
-  if (path.startsWith('/api/proposals')) {
-    if (method !== 'POST') return null;
-    return /\/(confirm|reject)\/?$/.test(path) ? 'config.confirm' : 'config.propose';
+  // 提案和拍板看补丁内容，在路由里分成仓库配置或对接配置。这里不先卡死成 config.*。
+  const integrationAdmin = path.replace(/\/$/, '');
+  if (integrationAdmin === '/api/integrations/check' || integrationAdmin === '/api/integrations/secrets') {
+    return 'integration.propose';
   }
 
   const tool = /^\/api\/tools\/([^/]+)\/(invoke|confirm)\/?$/.exec(path);
   if (tool) {
     const toolId = decodeURIComponent(tool[1]!);
+    if (toolId === 'profile.propose') return 'config.propose';
+    if (
+      toolId === 'integration.propose' ||
+      toolId === 'integration.code.bind' ||
+      toolId === 'integration.code.unbind'
+    ) {
+      return 'integration.propose';
+    }
     const declared = ctx.ws.tools.list().find((item) => item.id === toolId);
     // 工具不在总线上（模块没装 / id 打错）时不给权限名——让端点自己回 404
     if (!declared) return null;
     return declared.permission === 'write' ? `tool.write:${toolId}` : `tool.read:${toolId}`;
   }
 
+  return null;
+}
+
+/**
+ * 平台进程已经验过自己的会话，并用 `x-one-user-id` 记操作人。
+ * 本机账号闸门再拦一次，平台客户带的是平台令牌，会对不上本机会话，整仓被锁在门外。
+ * 平台上的角色仍由平台目录决定，不走这份本机授权。
+ */
+export function platformActorTrusted(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.ONE_TRUST_ACTOR_HEADER === '1';
+}
+
+/** rbac 启用时，没有这项权限就返回 403。停用时不拦。平台托管时也不拦。 */
+export function forbidUnless(ctx: AppContext, c: Context, permission: string): Response | null {
+  if (!rbacEnabled(ctx) || platformActorTrusted()) return null;
+  const user = c.get('authUser') as PublicUser | undefined;
+  if (!user) return c.json({ code: 'UNAUTHORIZED', message: '请先登录' }, 401);
+  const grants = ctx.auth.getRole(user.roleId)?.grants ?? [];
+  if (!hasPermission(grants, permission)) {
+    return c.json({ code: 'FORBIDDEN', message: `没有权限：${permission}` }, 403);
+  }
   return null;
 }
 
@@ -93,7 +124,7 @@ export function bearerToken(headerValue: string | undefined): string | undefined
 export function authGuard(ctx: AppContext): MiddlewareHandler<AuthEnv> {
   return async (c, next) => {
     c.set('authUser', undefined);
-    if (!rbacEnabled(ctx)) return next();
+    if (platformActorTrusted() || !rbacEnabled(ctx)) return next();
     const path = c.req.path;
     if (isPublicPath(path)) return next();
 

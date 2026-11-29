@@ -26,6 +26,7 @@ import {
   MessageOutlined,
   MobileOutlined,
   PieChartOutlined,
+  PrinterOutlined,
   ExportOutlined,
   ImportOutlined,
   VerticalAlignTopOutlined,
@@ -74,7 +75,7 @@ export interface NavCategory {
  * 分组原则：看板 = 只读分析视图（运营/效期，后续报表往这里挂）；作业 = 高频
  * 日常运营（出入库/库存/盘点）；档案 = 基础主数据（SKU，后续供应商/客户/库位
  * 等往这里挂）；智能助手 = AI 的使用与配置（对话/助手/记忆/模型）；系统 = 流程、规则、模块、
- * 对接、应用设置。
+ * 对接、打印设置、应用设置。
  * 新增功能：页面 key 加进 Page 联合类型 → 往对应大类 items 里加一项 →
  * App.tsx 的 PAGE_COMPONENTS 登记组件。
  */
@@ -124,11 +125,10 @@ export const NAV_CATEGORIES: readonly NavCategory[] = [
     description: '基础主数据维护',
     icon: BookOutlined,
     items: [
-      { page: 'products', label: '商品（多规格）', icon: GoldOutlined },
-      { page: 'skus', label: 'SKU 管理', icon: AppstoreOutlined },
+      { page: 'products', label: '规格款', icon: GoldOutlined },
+      { page: 'skus', label: '货品档案', icon: AppstoreOutlined },
       { page: 'locations', label: '库位管理', icon: EnvironmentOutlined },
       { page: 'partners', label: '往来单位', icon: TeamOutlined },
-      { page: 'labels', label: '条码标签', icon: TagsOutlined },
     ],
   },
   {
@@ -146,13 +146,14 @@ export const NAV_CATEGORIES: readonly NavCategory[] = [
   {
     key: 'sys',
     label: '系统',
-    description: '收发流程、出库与编号规则、外部对接、仓库能力与应用设置',
+    description: '收发流程、出库与编号规则、打印版式、外部对接、仓库能力与应用设置',
     icon: ControlOutlined,
     items: [
       { page: 'flows', label: '流程', icon: ApartmentOutlined },
       { page: 'rules', label: '规则', icon: SlidersOutlined },
       { page: 'modules', label: '模块', icon: ClusterOutlined },
       { page: 'integrations', label: '对接', icon: ApiOutlined },
+      { page: 'print', label: '打印设置', icon: PrinterOutlined },
       // module.rbac 停用（默认）时整项不出现：单人作业不需要账号，也不该看到账号页
       { page: 'users', label: '用户与角色', icon: TeamOutlined, moduleId: 'module.rbac' },
       { page: 'settings', label: '设置', icon: SettingOutlined },
@@ -227,6 +228,7 @@ const NAV_ICONS: Record<string, NavIcon> = {
   MobileOutlined,
   PartitionOutlined,
   PieChartOutlined,
+  PrinterOutlined,
   ReconciliationOutlined,
   RestOutlined,
   RobotOutlined,

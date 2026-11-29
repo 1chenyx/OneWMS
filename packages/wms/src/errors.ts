@@ -164,6 +164,23 @@ export class SerialDisabledError extends CoreError {
   }
 }
 
+/** 价格模块关闭时还在写成本价、售价或单价。 */
+export class PriceDisabledError extends CoreError {
+  constructor() {
+    super(
+      'WMS_PRICE_DISABLED',
+      '价格已关闭（module.price）。请去掉成本价、售价或单价，或在设置里重新启用该模块。',
+    );
+  }
+}
+
+/** 价格不是 0 到上限之间的有限数字。 */
+export class PriceInvalidError extends CoreError {
+  constructor(label: string) {
+    super('WMS_PRICE_INVALID', `${label}必须是 0 到 1000000000 之间的数字`);
+  }
+}
+
 /** 按序列号管理的商品，这次数量变动没有写序列号。 */
 export class SerialRequiredError extends CoreError {
   constructor(skuCode: string) {

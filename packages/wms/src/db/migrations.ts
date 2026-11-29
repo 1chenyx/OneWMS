@@ -91,6 +91,8 @@ export function migrateWms(db: SqliteDatabase): void {
         unit           TEXT,
         packages       TEXT,
         serial_tracked INTEGER NOT NULL DEFAULT 0,
+        cost_price     REAL,
+        sale_price     REAL,
         ext_data       TEXT NOT NULL DEFAULT '{}',
         created_at     TEXT NOT NULL,
         updated_at     TEXT NOT NULL,
@@ -119,6 +121,13 @@ export function migrateWms(db: SqliteDatabase): void {
     // 键必须对上 SKU 的包装单位（自有或继承商品的），扫到即按该包装录入
     if (skuColsNow.length > 0 && !skuColsNow.some((c) => c.name === 'package_barcodes')) {
       db.exec(`ALTER TABLE wms_sku ADD COLUMN package_barcodes TEXT`);
+    }
+    // 标准价（module.price）：可空。NULL = 没标价，0 = 标了零。老库补列即可
+    if (skuColsNow.length > 0 && !skuColsNow.some((c) => c.name === 'cost_price')) {
+      db.exec(`ALTER TABLE wms_sku ADD COLUMN cost_price REAL`);
+    }
+    if (skuColsNow.length > 0 && !skuColsNow.some((c) => c.name === 'sale_price')) {
+      db.exec(`ALTER TABLE wms_sku ADD COLUMN sale_price REAL`);
     }
     // 「一个商品下有哪些规格」下钻查询；列补齐后再建（老库首开时列刚 ALTER 出来）
     db.exec(`CREATE INDEX IF NOT EXISTS idx_wms_sku_product ON wms_sku (workspace_id, product_id)`);
@@ -372,6 +381,7 @@ export function migrateWms(db: SqliteDatabase): void {
         entered_qty   REAL,
         entered_unit  TEXT,
         serials      TEXT,
+        unit_price   REAL,
         UNIQUE (workspace_id, order_id, sku_id, location_id, batch_no)
       );
       CREATE INDEX IF NOT EXISTS idx_wms_order_line_order ON wms_order_line (workspace_id, order_id);
@@ -393,6 +403,10 @@ export function migrateWms(db: SqliteDatabase): void {
     }
     if (lineColsNow.length > 0 && !lineColsNow.some((c) => c.name === 'serials')) {
       db.exec(`ALTER TABLE wms_order_line ADD COLUMN serials TEXT`);
+    }
+    // 行单价（module.price）。老库加列，不重建。NULL = 这行没标价
+    if (lineColsNow.length > 0 && !lineColsNow.some((c) => c.name === 'unit_price')) {
+      db.exec(`ALTER TABLE wms_order_line ADD COLUMN unit_price REAL`);
     }
 
     // 单据事件已入账标记。构造期从 cursor = -1 重放；单据状态转移不是幂等的

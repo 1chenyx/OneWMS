@@ -76,7 +76,7 @@ describe('GET /api/health 与 /api/profile/snapshot', () => {
       schema: { entities: Record<string, { extensions: Array<{ key: string }> }> };
       workflows: Record<string, unknown>;
     };
-    expect(snap.version).toBe(24); // core.wms + core.ai + core.memory + putaway + reversal + partial + reservation + return + asn + replenish + warehouse + zone + serial + lpn + picking + qc + wave + pack + load + review + report + scenario + rbac（默认停用：装完还会被关一次，多一个版本）
+    expect(snap.version).toBe(25); // core.wms + core.ai + core.memory + putaway + reversal + partial + reservation + return + asn + replenish + warehouse + zone + serial + lpn + picking + qc + wave + pack + load + review + report + price + scenario + rbac（默认停用：装完还会被关一次，多一个版本）
     const keys = snap.schema.entities.sku!.extensions.map((f) => f.key).sort();
     expect(keys).toEqual(['category', 'spec', 'unit']);
     expect(Object.keys(snap.workflows).sort()).toEqual(['inbound', 'outbound']);
@@ -655,7 +655,7 @@ describe('提议确认端点（人类专属，§4.1）', () => {
 });
 
 describe('AI 助手端点（M16）', () => {
-  it('GET /api/agents：内置三件套（未配置）+ 工具目录（含权限标记）', async () => {
+  it('GET /api/agents：内置四件套（未配置）+ 工具目录（含权限标记）', async () => {
     const app = setup();
     const res = await app.request('/api/agents');
     expect(res.status).toBe(200);
@@ -663,9 +663,13 @@ describe('AI 助手端点（M16）', () => {
       agents: Array<{ id: string; name: string; tools: string[] }>;
       tools: Array<{ id: string; permission: string }>;
     };
-    expect(data.agents.map((a) => a.id)).toEqual(['general', 'readonly', 'config']);
-    // general 的授权矩阵：全量 − profile.propose
+    expect(data.agents.map((a) => a.id)).toEqual(['general', 'readonly', 'config', 'integration']);
+    // general 的授权矩阵：全量 − profile.propose − 对接写
     expect(data.agents[0].tools).not.toContain('profile.propose');
+    expect(data.agents[0].tools).not.toContain('integration.propose');
+    expect(data.agents.find((a) => a.id === 'config')?.tools).not.toContain('integration.propose');
+    expect(data.agents.find((a) => a.id === 'integration')?.tools).toContain('integration.propose');
+    expect(data.agents.find((a) => a.id === 'integration')?.tools).not.toContain('profile.propose');
     // 工具目录：管理页勾选授权的数据源
     expect(data.tools.find((t) => t.id === 'wms.sku.create')?.permission).toBe('write');
     expect(data.tools.find((t) => t.id === 'wms.inventory.query')?.permission).toBe('read');

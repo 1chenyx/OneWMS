@@ -429,7 +429,7 @@ describe('SkusPage：动态列（Profile 消费闭环）', () => {
     const user = userEvent.setup();
     render(wrap(<SkusPage />));
 
-    await user.click(screen.getByRole('button', { name: /新建 SKU/ }));
+    await user.click(screen.getByRole('button', { name: /新建货品/ }));
     await user.type(screen.getByLabelText('SKU 编码'), 'A-2');
     await user.type(screen.getByLabelText('名称'), '轴承');
     await user.type(screen.getByLabelText(/^基本单位/), 'kg');
@@ -463,7 +463,7 @@ describe('SkusPage：动态列（Profile 消费闭环）', () => {
     const user = userEvent.setup();
     render(wrap(<SkusPage />));
 
-    await user.click(screen.getByRole('button', { name: /新建 SKU/ }));
+    await user.click(screen.getByRole('button', { name: /新建货品/ }));
     await user.type(screen.getByLabelText('SKU 编码'), 'C-3');
     await user.type(screen.getByLabelText('名称'), '可乐');
     expect(screen.getByText(/先填基本单位，才能定义包装单位/)).toBeInTheDocument(); // 提示：分母还没定
@@ -499,7 +499,7 @@ describe('SkusPage：动态列（Profile 消费闭环）', () => {
     const stepInputs = () => screen.getAllByPlaceholderText('数量').map((el) => Number((el as HTMLInputElement).value));
 
     await user.click(editButton());
-    expect(screen.getByText('编辑 SKU · C-3')).toBeInTheDocument();
+    expect(screen.getByText('编辑货品 · C-3')).toBeInTheDocument();
     expect(screen.getByLabelText(/^基本单位/)).toHaveValue('瓶'); // 回填
     expect(screen.getAllByPlaceholderText('单位名，如 箱').map((el) => (el as HTMLInputElement).value)).toEqual([
       '箱',
@@ -517,7 +517,7 @@ describe('SkusPage：动态列（Profile 消费闭环）', () => {
         body: { name: '可乐', reorderPoint: 0, unit: '瓶', packages: [{ unit: '包', ratio: 6 }], extData: {} }, // 删了箱：整体替换（编辑态显式传全量字段）
       }),
     );
-    await waitFor(() => expect(screen.queryByText('编辑 SKU · C-3')).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText('编辑货品 · C-3')).not.toBeInTheDocument());
 
     // 再打开，全删 → 传 []（清空），不是「不传 = 不改」
     await user.click(editButton());
@@ -539,7 +539,7 @@ describe('SkusPage：动态列（Profile 消费闭环）', () => {
     const user = userEvent.setup();
     render(wrap(<SkusPage />));
     await user.click(within(screen.getByText('C-3').closest('tr')!).getByRole('button', { name: /编辑/ }));
-    expect(await screen.findByText('编辑 SKU · C-3')).toBeInTheDocument();
+    expect(await screen.findByText('编辑货品 · C-3')).toBeInTheDocument();
 
     // colaSku 有 箱 / 包 两级 → 两个码输入框（顺序 = 包装清单序）
     const codeInputs = screen.getAllByPlaceholderText('扫入或填写，可空');
@@ -578,7 +578,7 @@ describe('SkusPage：动态列（Profile 消费闭环）', () => {
     expect(within(row).getByText('继承')).toBeInTheDocument();
 
     await user.click(within(row).getByRole('button', { name: /编辑/ }));
-    expect(await screen.findByText('编辑 SKU · V-1')).toBeInTheDocument();
+    expect(await screen.findByText('编辑货品 · V-1')).toBeInTheDocument();
     // 跟随态：只读展示商品默认，没有单位/包装编辑器
     expect(screen.getByText(/跟随商品默认：瓶（箱=24）/)).toBeInTheDocument();
     expect(screen.queryByLabelText(/^基本单位/)).not.toBeInTheDocument();
@@ -604,7 +604,7 @@ describe('SkusPage：动态列（Profile 消费闭环）', () => {
     render(wrap(<SkusPage />));
 
     await user.click(within(screen.getByText('V-1').closest('tr')!).getByRole('button', { name: /编辑/ }));
-    expect(await screen.findByText('编辑 SKU · V-1')).toBeInTheDocument();
+    expect(await screen.findByText('编辑货品 · V-1')).toBeInTheDocument();
     await user.click(screen.getByRole('switch', { name: '单独设置单位与包装' }));
     // 编辑器露出（继承态没回填，自己填）
     expect(screen.getByLabelText(/^基本单位/)).toBeInTheDocument();
@@ -633,7 +633,7 @@ describe('SkusPage：动态列（Profile 消费闭环）', () => {
     skusData = [...skusFixture, variantOwnSku];
     render(wrap(<SkusPage />));
     await user.click(within(screen.getByText('V-2').closest('tr')!).getByRole('button', { name: /编辑/ }));
-    expect(await screen.findByText('编辑 SKU · V-2')).toBeInTheDocument();
+    expect(await screen.findByText('编辑货品 · V-2')).toBeInTheDocument();
     expect(screen.getByLabelText(/^基本单位/)).toHaveValue('罐'); // own 值回填
     await user.click(screen.getByRole('switch', { name: '单独设置单位与包装' })); // 关掉 → 跟随
     await user.click(screen.getByRole('button', { name: '保存' }));

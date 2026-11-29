@@ -4,6 +4,7 @@ import { WMS_EVENT_TYPES, type SkuPackageDef } from '../events/catalog.js';
 import { SkuAlreadyExistsError, SkuNotFoundError } from '../errors.js';
 import { def, type WorkspaceResolver } from './tool-def.js';
 import { assertCanTrack, rejectSerialTrackedWhenOff } from '../state/serial-policy.js';
+import { normalizePrice, rejectSkuPricesWhenOff } from '../state/price-policy.js';
 import { allocateCode } from '../numbering/allocate.js';
 import {
   assertBarcodeFree,
@@ -38,6 +39,8 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
     packages?: SkuPackageDef[];
     packageBarcodes?: Record<string, string>;
     serialTracked?: boolean;
+    costPrice?: number | null;
+    salePrice?: number | null;
     productCode?: string;
     variantAttrs?: Record<string, string>;
     extData?: Record<string, unknown>;
@@ -45,7 +48,7 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
     id: 'wms.sku.create',
     label: '创建 SKU',
     description:
-      '创建一个新的 SKU（库存商品）。skuCode 是全库唯一的商品编码，不传或空着则按编号规则（sku）生成；挂多规格商品时不传 skuCode 会自动生成「商品码-取值」样式（如 T-SHIRT-红-S）。name 是商品名称；可选 barcode 条码（扫码枪识读用，同库唯一，多个 SKU 不可共用）；可选 reorderPoint 安全库存（低库存预警阈值，可用量低于它时进预警清单，0 或不传 = 不预警）；可选 unit 数量单位（如 kg / 箱 / 件，散装称重商品建议填写，单据与标签会跟随显示）——定义包装换算时它是基本单位；可选 packages 包装单位（如 [{"unit":"箱","ratio":24}] = 1 箱 = 24 个基本单位；单据行可选包装单位录入，系统自动换算成基本单位入账，库存恒按基本单位记）；可选 packageBarcodes 包装级条码/箱码（如 {"箱":"690..."}：扫到即识别本 SKU 并按「箱」录入；键必须是定义过的包装单位，全库所有码位互不重码）；unit / packages 都不传 = 继承所属商品的默认基本单位与默认包装（多规格商品的惯例：单位在商品上设一次，各规格自动沿用），传了即本 SKU 单独设置；多规格：productCode 挂到所属商品（wms.product.create 先建并声明 specDims），variantAttrs 声明规格组合（如 {"颜色":"红","尺码":"S"}，键值须与商品维度对齐，同商品下组合唯一）；可选 extData 携带自定义扩展字段（如规格、保质期）。',
+      '创建一个新的 SKU（库存商品）。skuCode 是全库唯一的商品编码，不传或空着则按编号规则（sku）生成；挂多规格商品时不传 skuCode 会自动生成「商品码-取值」样式（如 T-SHIRT-红-S）。name 是商品名称；可选 barcode 条码（扫码枪识读用，同库唯一，多个 SKU 不可共用）；可选 reorderPoint 安全库存（低库存预警阈值，可用量低于它时进预警清单，0 或不传 = 不预警）；可选 unit 数量单位（如 kg / 箱 / 件，散装称重商品建议填写，单据与标签会跟随显示）——定义包装换算时它是基本单位；可选 packages 包装单位（如 [{"unit":"箱","ratio":24}] = 1 箱 = 24 个基本单位；单据行可选包装单位录入，系统自动换算成基本单位入账，库存恒按基本单位记）；可选 packageBarcodes 包装级条码/箱码（如 {"箱":"690..."}：扫到即识别本 SKU 并按「箱」录入；键必须是定义过的包装单位，全库所有码位互不重码）；unit / packages 都不传 = 继承所属商品的默认基本单位与默认包装（多规格商品的惯例：单位在商品上设一次，各规格自动沿用），传了即本 SKU 单独设置；多规格：productCode 挂到所属商品（wms.product.create 先建并声明 specDims），variantAttrs 声明规格组合（如 {"颜色":"红","尺码":"S"}，键值须与商品维度对齐，同商品下组合唯一）；可选 costPrice 成本价、salePrice 售价（module.price，按基本单位；不传 = 不标价）。可选 extData 携带自定义扩展字段（如规格、保质期）。',
     permission: 'write',
     parameters: {
       type: 'object',
@@ -76,6 +79,18 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
           type: 'boolean',
           description: '按序列号管理（可选，module.serial）。true = 之后收发必须写每一件的序列号。不传 = 否',
         },
+        costPrice: {
+          type: 'number',
+          minimum: 0,
+          maximum: 1000000000,
+          description: '成本价（可选，module.price，按基本单位）。不传 = 不标价。入库单没写单价时用它',
+        },
+        salePrice: {
+          type: 'number',
+          minimum: 0,
+          maximum: 1000000000,
+          description: '售价（可选，module.price，按基本单位）。不传 = 不标价。出库单没写单价时用它',
+        },
         productCode: {
           type: 'string',
           description: '所属商品编码（可选，多规格）。先用 wms.product.create 建商品并声明规格维度',
@@ -93,6 +108,8 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
       const ws = resolveWorkspace(ctx.workspaceId);
       ws.sync();
       rejectSerialTrackedWhenOff(ws, params);
+      rejectSkuPricesWhenOff(ws, params);
+      const prices = skuPricePatch(params, false);
       if (params.serialTracked !== undefined && typeof params.serialTracked !== 'boolean') {
         throw new Error('TOOL_REJECTED: serialTracked 必须是布尔值');
       }
@@ -127,6 +144,7 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
         ...(packages && packages.length > 0 ? { packages } : {}),
         ...(packageBarcodes && Object.keys(packageBarcodes).length > 0 ? { packageBarcodes } : {}),
         ...(params.serialTracked === true ? { serialTracked: true } : {}),
+        ...prices,
         ...(attach
           ? {
               productId: attach.product.id,
@@ -159,6 +177,8 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
     packages?: SkuPackageDef[];
     packageBarcodes?: Record<string, string>;
     serialTracked?: boolean;
+    costPrice?: number | null;
+    salePrice?: number | null;
     productCode?: string;
     variantAttrs?: Record<string, string>;
     extData?: Record<string, unknown>;
@@ -166,7 +186,7 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
     id: 'wms.sku.update',
     label: '更新 SKU',
     description:
-      '更新已有 SKU 的名称、条码、安全库存、单位、包装单位、规格挂靠或扩展字段。只传需要修改的字段，未传字段保持不变。barcode 条码同库唯一（已绑定其他 SKU 的条码会被拒绝）；reorderPoint 显式传才改（传 0 = 关闭该 SKU 的低库存预警）；unit 传空串 = 清空单位；packages 包装单位整体替换（如 [{"unit":"箱","ratio":24}]，传 [] = 清空全部包装单位；改比例只影响之后开的单据，已开单的录入快照不变）；packageBarcodes 包装级条码/箱码整体替换（如 {"箱":"690..."}，传 {} = 清空；键须对齐 SKU 的包装单位，全库所有码位互不重码）；多规格：productCode 换挂商品（目标须启用中，组合对齐其 specDims 且同商品下不被占用），variantAttrs 改组合（不传 productCode 时沿用现挂商品）；不支持脱挂回独立商品——历史单据引用关系保持稳定。停用/启用走 wms.sku.archive / wms.sku.unarchive。',
+      '更新已有 SKU 的名称、条码、安全库存、单位、包装单位、价格、规格挂靠或扩展字段。只传需要修改的字段，未传字段保持不变。costPrice / salePrice 显式传才改（module.price，按基本单位；传 null = 清空该价）。barcode 条码同库唯一（已绑定其他 SKU 的条码会被拒绝）；reorderPoint 显式传才改（传 0 = 关闭该 SKU 的低库存预警）；unit 传空串 = 清空单位；packages 包装单位整体替换（如 [{"unit":"箱","ratio":24}]，传 [] = 清空全部包装单位；改比例只影响之后开的单据，已开单的录入快照不变）；packageBarcodes 包装级条码/箱码整体替换（如 {"箱":"690..."}，传 {} = 清空；键须对齐 SKU 的包装单位，全库所有码位互不重码）；多规格：productCode 换挂商品（目标须启用中，组合对齐其 specDims 且同商品下不被占用），variantAttrs 改组合（不传 productCode 时沿用现挂商品）；不支持脱挂回独立商品——历史单据引用关系保持稳定。停用/启用走 wms.sku.archive / wms.sku.unarchive。',
     permission: 'write',
     parameters: {
       type: 'object',
@@ -194,6 +214,20 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
           type: 'boolean',
           description: '按序列号管理（可选，module.serial）。不传 = 不改。已有库存不能改成按号管理；还有在库序列号不能取消',
         },
+        costPrice: {
+          type: 'number',
+          nullable: true,
+          minimum: 0,
+          maximum: 1000000000,
+          description: '新的成本价（可选，module.price）。不传 = 不改，null = 清空。按基本单位',
+        },
+        salePrice: {
+          type: 'number',
+          nullable: true,
+          minimum: 0,
+          maximum: 1000000000,
+          description: '新的售价（可选，module.price）。不传 = 不改，null = 清空。按基本单位',
+        },
         productCode: {
           type: 'string',
           description: '换挂的商品编码（可选，多规格）。目标商品须启用中；不传 = 沿用现挂商品',
@@ -213,6 +247,8 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
       const sku = ws.skus.byCode(params.skuCode);
       if (!sku) throw new SkuNotFoundError(params.skuCode);
       rejectSerialTrackedWhenOff(ws, params);
+      rejectSkuPricesWhenOff(ws, params);
+      const prices = skuPricePatch(params, true);
       if (Object.hasOwn(params, 'serialTracked')) {
         if (typeof params.serialTracked !== 'boolean') {
           throw new Error('TOOL_REJECTED: serialTracked 必须是布尔值');
@@ -256,6 +292,7 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
         ...(packages !== undefined ? { packages } : {}),
         ...(packageBarcodes !== undefined ? { packageBarcodes } : {}),
         ...(Object.hasOwn(params, 'serialTracked') ? { serialTracked: params.serialTracked } : {}),
+        ...prices,
         ...(attach
           ? {
               productId: attach.product.id,
@@ -391,4 +428,24 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
   };
 
   return [def(skuCreate), def(skuUpdate), def(skuArchive), def(skuUnarchive), def(skuResolve)];
+}
+
+/**
+ * 成本价 / 售价进事件的那一块。
+ * 创建时 null 当成没写（不落键）。更新时 null 要留下，投影才清得掉。
+ */
+function skuPricePatch(
+  params: { costPrice?: number | null; salePrice?: number | null },
+  keepNull: boolean,
+): { costPrice?: number | null; salePrice?: number | null } {
+  const out: { costPrice?: number | null; salePrice?: number | null } = {};
+  if (Object.hasOwn(params, 'costPrice')) {
+    const price = normalizePrice(params.costPrice, '成本价');
+    if (price !== null || keepNull) out.costPrice = price;
+  }
+  if (Object.hasOwn(params, 'salePrice')) {
+    const price = normalizePrice(params.salePrice, '售价');
+    if (price !== null || keepNull) out.salePrice = price;
+  }
+  return out;
 }

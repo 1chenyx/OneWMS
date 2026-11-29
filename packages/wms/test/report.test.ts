@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { OneCore, type PatchOp } from '@one/core';
-import { ReportDisabledError, ReportInvalidError, WmsDomain } from '../src/index.js';
+import { ReportDisabledError, ReportInvalidError, WmsDomain, reportCatalog } from '../src/index.js';
 import { compileReportQuery } from '../src/reports/run.js';
 
 /**
@@ -68,6 +68,54 @@ describe('报表', () => {
       },
     })) as { rows: Array<Record<string, unknown>> };
     expect(stock.rows).toHaveLength(2);
+  });
+
+  it('能选出成本价、售价、行单价、金额和库存金额', async () => {
+    const catalog = reportCatalog();
+    const orderFields = catalog.grains.find((grain) => grain.id === 'order_line')?.fields.map((field) => field.id) ?? [];
+    const stockFields = catalog.grains.find((grain) => grain.id === 'inventory')?.fields.map((field) => field.id) ?? [];
+    expect(orderFields).toEqual(expect.arrayContaining(['sku.costPrice', 'sku.salePrice', 'line.unitPrice', 'line.amount']));
+    expect(stockFields).toContain('inventory.stockValue');
+
+    await ws.tools.invoke('wms.sku.update', { skuCode: 'A-1', costPrice: 2.5, salePrice: 9 });
+    await ws.tools.invoke('wms.order.create', {
+      direction: 'in',
+      orderNo: 'IN-2',
+      lines: [{ skuCode: 'A-1', quantity: 4, unitPrice: 3 }],
+    });
+    const lines = (await ws.tools.invoke('wms.report.preview', {
+      section: {
+        id: 'priced',
+        title: '标价明细',
+        grain: 'order_line',
+        columns: ['order.orderNo', 'line.unitPrice', 'line.amount', 'sku.costPrice', 'sku.salePrice'],
+        filters: [{ field: 'order.orderNo', op: 'eq', value: 'IN-2' }],
+      },
+    })) as { rows: Array<Record<string, unknown>> };
+    expect(lines.rows).toEqual([
+      {
+        'order.orderNo': 'IN-2',
+        'line.unitPrice': 3,
+        'line.amount': 12,
+        'sku.costPrice': 2.5,
+        'sku.salePrice': 9,
+      },
+    ]);
+
+    const stock = (await ws.tools.invoke('wms.report.preview', {
+      section: {
+        id: 'stock',
+        title: '库存金额',
+        grain: 'inventory',
+        columns: ['inventory.batchNo', 'inventory.stockValue'],
+        filters: [{ field: 'sku.skuCode', op: 'eq', value: 'A-1' }],
+        sort: { field: 'inventory.batchNo', dir: 'asc' },
+      },
+    })) as { rows: Array<Record<string, unknown>> };
+    expect(stock.rows).toEqual([
+      { 'inventory.batchNo': 'B1', 'inventory.stockValue': 10 },
+      { 'inventory.batchNo': 'B2', 'inventory.stockValue': 5 },
+    ]);
   });
 
   it('按客户和日期从单据表驱动，按商品从单据行走 sku 索引', () => {

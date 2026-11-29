@@ -84,6 +84,7 @@ export default function DashboardPage() {
         <WorkloadView />
       </BoardSection>
       <BoardSection id="board-flow" kicker="03" title="进出" note="上架移库不计入流量。流水里仍能看到移位" accent={face.good}>
+        <FlowMoney />
         <Row gutter={[16, 16]}>
           <Col xs={24} xl={14}>
             <FlowTrendView />
@@ -191,6 +192,8 @@ interface MetricItem {
   icon: ReactNode;
   tone?: string;
   loading: boolean;
+  /** 金额显示到分 */
+  money?: boolean;
 }
 
 function MetricGrid({ items }: { items: MetricItem[] }) {
@@ -201,6 +204,7 @@ function MetricGrid({ items }: { items: MetricItem[] }) {
           <Statistic
             title={item.title}
             value={item.value ?? 0}
+            precision={item.money ? 2 : undefined}
             prefix={<span style={{ marginRight: 8, color: face.text3, fontSize: 16 }}>{item.icon}</span>}
             valueStyle={{ color: item.tone ?? face.ink }}
           />
@@ -212,18 +216,38 @@ function MetricGrid({ items }: { items: MetricItem[] }) {
 
 /** 库存区只放余量。在途、低库存、冻结不混在这里。 */
 function StockMetrics() {
+  const snapshot = useProfileSnapshot();
+  const priceOn = snapshot.data?.modules['module.price']?.enabled === true;
   const overview = useDashboardOverview();
   const stock = useDashboardStock();
   return (
-    <MetricGrid
-      items={[
-        { title: 'SKU 数', value: overview.data?.skuCount, icon: <ExperimentOutlined />, loading: overview.isLoading },
-        { title: '库存总量', value: overview.data?.totalQuantity, icon: <DatabaseOutlined />, loading: overview.isLoading },
-        { title: '可用量', value: stock.data?.available, icon: <DatabaseOutlined />, loading: stock.isLoading },
-        { title: '库位使用', value: overview.data?.locationUsedCount, icon: <PieChartOutlined />, loading: overview.isLoading },
-        { title: '库位总数', value: overview.data?.locationCount, icon: <PieChartOutlined />, loading: overview.isLoading },
-      ]}
-    />
+    <>
+      <MetricGrid
+        items={[
+          { title: 'SKU 数', value: overview.data?.skuCount, icon: <ExperimentOutlined />, loading: overview.isLoading },
+          { title: '库存总量', value: overview.data?.totalQuantity, icon: <DatabaseOutlined />, loading: overview.isLoading },
+          { title: '可用量', value: stock.data?.available, icon: <DatabaseOutlined />, loading: stock.isLoading },
+          { title: '库位使用', value: overview.data?.locationUsedCount, icon: <PieChartOutlined />, loading: overview.isLoading },
+          { title: '库位总数', value: overview.data?.locationCount, icon: <PieChartOutlined />, loading: overview.isLoading },
+          ...(priceOn
+            ? [
+                {
+                  title: '库存金额',
+                  value: stock.data?.stockValue ?? 0,
+                  icon: <DatabaseOutlined />,
+                  loading: stock.isLoading,
+                  money: true,
+                },
+              ]
+            : []),
+        ]}
+      />
+      {priceOn ? (
+        <Typography.Text style={{ fontSize: 12, color: face.text2 }}>
+          库存金额按当前成本价 × 余量，没标成本的商品不计。
+        </Typography.Text>
+      ) : null}
+    </>
   );
 }
 
@@ -257,6 +281,39 @@ function WatchMetrics() {
         },
       ]}
     />
+  );
+}
+
+/** 今天已入账的单据金额。价格模块关着时不显示。 */
+function FlowMoney() {
+  const snapshot = useProfileSnapshot();
+  const priceOn = snapshot.data?.modules['module.price']?.enabled === true;
+  const stock = useDashboardStock();
+  if (!priceOn) return null;
+  return (
+    <>
+      <MetricGrid
+        items={[
+          {
+            title: '今日入库金额',
+            value: stock.data?.todayInboundAmount ?? 0,
+            icon: <ImportOutlined />,
+            loading: stock.isLoading,
+            money: true,
+          },
+          {
+            title: '今日出库金额',
+            value: stock.data?.todayOutboundAmount ?? 0,
+            icon: <ExportOutlined />,
+            loading: stock.isLoading,
+            money: true,
+          },
+        ]}
+      />
+      <Typography.Text style={{ fontSize: 12, color: face.text2 }}>
+        今日金额按今天已入账的数量 × 行单价。上架移位和没标价的流水不计，取消会把金额冲回。
+      </Typography.Text>
+    </>
   );
 }
 

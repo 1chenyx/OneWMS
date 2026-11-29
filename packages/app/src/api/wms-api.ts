@@ -30,6 +30,10 @@ export interface Sku {
   name: string;
   /** 按序列号管理。缺省或 false = 只记数量。仅 module.serial 开启时有意义 */
   serialTracked?: boolean;
+  /** 标准成本价，按基本单位。缺省 = 没标价 */
+  costPrice?: number;
+  /** 标准售价，按基本单位。缺省 = 没标价 */
+  salePrice?: number;
   /** 所属商品编码（多规格 SPU）。null / 缺省 = 没挂商品（独立、单规格 SKU） */
   productCode?: string | null;
   /** 规格组合，如 { 颜色: '红', 尺码: 'S' }。null / 缺省 = 无规格 */
@@ -73,6 +77,10 @@ export interface OrderLine {
   fulfilledQty?: number | null;
   /** 这一行的序列号。仅按件管理、且 module.serial 开启时才有 */
   serials?: string[];
+  /** 基本单位单价。缺省 = 没标价 */
+  unitPrice?: number;
+  /** 行金额。缺省 = 没标价 */
+  amount?: number;
 }
 
 export interface Order {
@@ -325,6 +333,12 @@ export interface DashboardStockFocus {
   lowStock: DashboardLowStock[];
   topSkus: DashboardSkuRank[];
   holds: DashboardHoldBrief[];
+  /** 库存金额。价格模块关着时是 null */
+  stockValue: number | null;
+  /** 今天已入账的入库金额。价格模块关着时是 null */
+  todayInboundAmount: number | null;
+  /** 今天已入账的出库金额。价格模块关着时是 null */
+  todayOutboundAmount: number | null;
 }
 
 export interface DashboardActivityRow {
@@ -364,6 +378,10 @@ export interface InventoryRow {
   reorderPoint: number;
   /** 数量单位（A3）：null = 不显示 */
   unit: string | null;
+  /** 标准成本价。没标价时不出现 */
+  costPrice?: number;
+  /** 库存金额 = 余量 × 成本价。没标价时不出现 */
+  stockValue?: number;
 }
 
 /** 库存页视角。按库位 / 批次 / 仓库，或按 SKU 但带了维度筛选。 */
@@ -960,6 +978,10 @@ export const wmsApi = {
     /** 包装级条码/箱码：键 = 包装单位名。全库所有码位互不重码 */
     packageBarcodes?: Record<string, string>;
     serialTracked?: boolean;
+    /** 成本价，按基本单位。不传 = 不标价 */
+    costPrice?: number | null;
+    /** 售价，按基本单位。不传 = 不标价 */
+    salePrice?: number | null;
     /** 挂到商品下（多规格）；与 variantAttrs 一起给，skuCode 留空则自动生成 `商品码-取值` */
     productCode?: string;
     variantAttrs?: Record<string, string>;
@@ -990,6 +1012,9 @@ export const wmsApi = {
       /** 包装级条码/箱码：整体替换；不传 = 不改，传 {} = 清空 */
       packageBarcodes?: Record<string, string>;
       serialTracked?: boolean;
+      /** 不传 = 不改，null = 清空 */
+      costPrice?: number | null;
+      salePrice?: number | null;
       /** 换挂到别的商品：目标商品无维度则清空组合，有维度必须同时给新 variantAttrs */
       productCode?: string;
       /** 只改规格组合时可单独传（沿用现挂商品） */
@@ -1169,6 +1194,8 @@ export const wmsApi = {
       batchNo?: string;
       batchExpiryDate?: string;
       serials?: string[];
+      /** 基本单位单价。不传则服务端按方向带价；null = 这行不标价 */
+      unitPrice?: number | null;
     }[];
     /** 单据号（可选，缺省由服务端生成）。导入时用来把多行并成一张单 */
     orderNo?: string;
@@ -1202,6 +1229,8 @@ export const wmsApi = {
         batchNo?: string;
         batchExpiryDate?: string;
         serials?: string[];
+        /** 基本单位单价。不传则服务端按方向重新带价；null = 这行不标价 */
+        unitPrice?: number | null;
       }[];
     },
   ) =>

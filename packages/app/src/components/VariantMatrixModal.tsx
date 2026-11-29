@@ -126,7 +126,7 @@ export default function VariantMatrixModal({
       }
     }
     setBusy(false);
-    if (done > 0) message.success(`已生成 ${done} 个规格 SKU`);
+    if (done > 0) message.success(`已生成 ${done} 条货品`);
     if (failed.length > 0) message.error(`${failed.length} 个没建成 · ${failed[0]}`, 6);
     if (done > 0) onClose();
   };
@@ -182,7 +182,7 @@ export default function VariantMatrixModal({
 
   return (
     <Modal
-      title={product ? `按规格生成 SKU · ${product.productCode}` : '按规格生成 SKU'}
+      title={product ? `按规格生成货品 · ${product.productCode}` : '按规格生成货品'}
       open={open}
       onCancel={busy ? undefined : onClose}
       onOk={generate}
@@ -244,7 +244,7 @@ export default function VariantMatrixModal({
           onChange: (keys) => setSelected(keys as string[]),
           getCheckboxProps: (r) => ({ disabled: existing.has(r.key) }),
         }}
-        locale={{ emptyText: '这个商品还没有规格维度，先去编辑商品加上' }}
+        locale={{ emptyText: '这个规格款还没有规格维度，先编辑规格款加上' }}
       />
     </Modal>
   );

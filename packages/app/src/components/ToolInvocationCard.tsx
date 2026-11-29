@@ -139,7 +139,7 @@ function str(v: unknown): string | undefined {
 
 /**
  * 工具 → 后置动作映射（仅成功终态）：
- *  - SKU 写操作 → SKU 管理页；建单 → 单据页（带单号过滤）；
+ *  - SKU 写操作 → 货品档案；建单 → 单据页（带单号过滤）；
  *  - 库存调整/移库/单 SKU 查询 → 库存页（带 SKU 过滤）；
  *  - 临期查询（M15）→ 效期看板：结果全部同一 SKU 时带过滤，多 SKU 不带；
  *  - inventory.query 平铺/全量清单形态不出（结果已在卡内成表，无单一落点）；
@@ -155,7 +155,7 @@ function followUpAction(invocation: ChatInvocation): FollowUpAction | undefined 
   switch (invocation.toolId) {
     case 'wms.sku.create':
     case 'wms.sku.update':
-      return { label: '去 SKU 管理查看', page: 'skus' };
+      return { label: '去货品档案查看', page: 'skus' };
     case 'wms.order.create': {
       const outbound = invocation.args.direction === 'out';
       return {

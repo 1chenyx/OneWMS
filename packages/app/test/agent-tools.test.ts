@@ -130,10 +130,11 @@ describe('内置授权标记', () => {
     tools: ['wms.inventory.query', 'wms.inventory.adjust'],
   };
 
-  it('三件套和内置策略一致时标 default，改过或不是三件套就标 custom / 去掉标记', () => {
+  it('内置助手和策略一致时标 default，改过或不是内置就标 custom / 去掉标记', () => {
     expect(defaultToolIds('general', tools)).toEqual(['wms.inventory.query', 'wms.inventory.adjust']);
     expect(defaultToolIds('readonly', tools)).toEqual(['wms.inventory.query']);
     expect(defaultToolIds('config', tools)).toEqual(['wms.inventory.query', 'profile.propose']);
+    expect(defaultToolIds('integration', tools)).toEqual([]);
     expect(defaultToolIds('inspector', tools)).toBeNull();
     expect(withToolGrant(base, tools).toolGrant).toBe('default');
     expect(withToolGrant({ ...base, tools: ['wms.inventory.query'] }, tools).toolGrant).toBe('custom');

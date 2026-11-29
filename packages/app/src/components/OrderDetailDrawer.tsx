@@ -5,7 +5,7 @@ import { ApiError, skuLabel } from '../api/client';
 import type { InventoryBucketRow, Location, Order, OrderLine } from '../api/client';
 import { useInventoryBuckets, useLocations, usePartners, useProfileSnapshot, useReviseOrder, useSkus } from '../api/hooks';
 import { orderEditPolicy } from '@one/wms/order-edit-policy';
-import { fmtQty, fmtQtyEntered } from '../lib/format';
+import { catalogUnitPrice, fmtMoney, fmtPrice, fmtQty, fmtQtyEntered, orderAmount } from '../lib/format';
 import { PrintPreviewModal } from './print-preview';
 import { OrderPrintSheet, orderPrintTitle } from './print-sheets';
 import { monoCell, numCell } from './table-style';
@@ -25,6 +25,8 @@ interface LineDraft {
   batchNo: string;
   batchExpiryDate: string;
   serialsText: string;
+  /** 基本单位单价。null = 这行不标价 */
+  unitPrice: number | null;
 }
 
 interface Draft {
@@ -53,6 +55,7 @@ function toDraft(order: Order): Draft {
       batchNo: !line.batchNo || line.batchNo === 'DEFAULT' ? '' : line.batchNo,
       batchExpiryDate: line.batchExpiryDate ?? '',
       serialsText: (line.serials ?? []).join('\n'),
+      unitPrice: typeof line.unitPrice === 'number' ? line.unitPrice : null,
     })),
   };
 }
@@ -93,6 +96,7 @@ export default function OrderDetailDrawer({
   const policy = order ? orderEditPolicy(order) : null;
   const canEdit = policy != null && (policy.lines || policy.partner || policy.note || policy.expectedAt);
   const serialOn = snapshot.data?.modules['module.serial']?.enabled === true;
+  const priceOn = snapshot.data?.modules['module.price']?.enabled === true;
   const inbound = order?.direction === 'in';
   const locationRows = Array.isArray(locations) ? locations : [];
   const bucketRows = (Array.isArray(bucketQuery.data) ? bucketQuery.data : []) as InventoryBucketRow[];
@@ -139,6 +143,7 @@ export default function OrderDetailDrawer({
           ...(line.batchNo.trim() ? { batchNo: line.batchNo.trim() } : {}),
           ...(inbound && line.batchExpiryDate.trim() ? { batchExpiryDate: line.batchExpiryDate.trim() } : {}),
           ...(serialOn && (serials.length > 0 || hadSerials) ? { serials } : {}),
+          ...(priceOn ? { unitPrice: line.unitPrice } : {}),
         };
       });
     }
@@ -268,12 +273,14 @@ export default function OrderDetailDrawer({
                     placeholder="SKU"
                     style={{ width: 220 }}
                     value={line.skuCode || undefined}
-                    onChange={(value) =>
+                    onChange={(value) => {
+                      const nextSku = (skus ?? []).find((item) => item.skuCode === value);
                       updateLine(setDraft, index, {
                         skuCode: value,
+                        ...(priceOn ? { unitPrice: catalogUnitPrice(nextSku, order.direction) } : {}),
                         ...(!inbound && !order.returnOfOrderNo ? { batchNo: '' } : {}),
-                      })
-                    }
+                      });
+                    }}
                     options={(skus ?? []).map((item) => ({
                       value: item.skuCode,
                       label: `${item.skuCode} · ${skuLabel(item)}`,
@@ -285,6 +292,20 @@ export default function OrderDetailDrawer({
                     value={line.quantity}
                     onChange={(value) => updateLine(setDraft, index, { quantity: typeof value === 'number' ? value : 0 })}
                   />
+                  {priceOn ? (
+                    <InputNumber
+                      aria-label="单价"
+                      min={0}
+                      max={1_000_000_000}
+                      precision={4}
+                      style={{ width: 120 }}
+                      placeholder="单价，按基本单位"
+                      value={line.unitPrice}
+                      onChange={(value) =>
+                        updateLine(setDraft, index, { unitPrice: typeof value === 'number' ? value : null })
+                      }
+                    />
+                  ) : null}
                   {inbound ? (
                     <Select
                       showSearch
@@ -371,7 +392,15 @@ export default function OrderDetailDrawer({
                     ...draft,
                     lines: [
                       ...draft.lines,
-                      { skuCode: '', quantity: 1, locationCode: 'DEFAULT', batchNo: '', batchExpiryDate: '', serialsText: '' },
+                      {
+                        skuCode: '',
+                        quantity: 1,
+                        locationCode: 'DEFAULT',
+                        batchNo: '',
+                        batchExpiryDate: '',
+                        serialsText: '',
+                        unitPrice: null,
+                      },
                     ],
                   })
                 }
@@ -380,7 +409,11 @@ export default function OrderDetailDrawer({
               </Button>
             </div>
           ) : (
-            <LineTable order={order} buckets={order.direction === 'out' ? bucketRows : undefined} />
+            <LineTable
+              order={order}
+              buckets={order.direction === 'out' ? bucketRows : undefined}
+              showPrice={priceOn || order.lines.some((line) => typeof line.unitPrice === 'number')}
+            />
           )}
         </div>
       ) : null}
@@ -504,9 +537,19 @@ function updateLine(setDraft: (value: Draft | null | ((prev: Draft | null) => Dr
   });
 }
 
-function LineTable({ order, buckets }: { order: Order; buckets?: InventoryBucketRow[] }) {
+function LineTable({
+  order,
+  buckets,
+  showPrice,
+}: {
+  order: Order;
+  buckets?: InventoryBucketRow[];
+  showPrice: boolean;
+}) {
   const inbound = order.direction === 'in';
+  const total = orderAmount(order.lines);
   return (
+    <div>
     <Table<OrderLine>
       size="small"
       rowKey={(line, index) => `${line.skuCode}#${index}`}
@@ -524,6 +567,28 @@ function LineTable({ order, buckets }: { order: Order; buckets?: InventoryBucket
           onCell: numCell,
           render: (_value: number, line) => fmtQtyEntered(line),
         },
+        ...(showPrice
+          ? [
+              {
+                title: '单价',
+                dataIndex: 'unitPrice',
+                align: 'right' as const,
+                width: 110,
+                onCell: numCell,
+                render: (value: number | undefined) =>
+                  typeof value === 'number' ? fmtPrice(value) : <Typography.Text type="secondary">—</Typography.Text>,
+              },
+              {
+                title: '金额',
+                dataIndex: 'amount',
+                align: 'right' as const,
+                width: 110,
+                onCell: numCell,
+                render: (value: number | undefined) =>
+                  typeof value === 'number' ? fmtMoney(value) : <Typography.Text type="secondary">—</Typography.Text>,
+              },
+            ]
+          : []),
         ...(buckets
           ? [
               {
@@ -564,5 +629,14 @@ function LineTable({ order, buckets }: { order: Order; buckets?: InventoryBucket
         },
       ]}
     />
+    {showPrice ? (
+      <div style={{ marginTop: 8, textAlign: 'right' }}>
+        金额合计：{total == null ? '—' : fmtMoney(total)}
+        <Typography.Text type="secondary" style={{ marginLeft: 8, fontSize: 12 }}>
+          单价按基本单位
+        </Typography.Text>
+      </div>
+    ) : null}
+    </div>
   );
 }

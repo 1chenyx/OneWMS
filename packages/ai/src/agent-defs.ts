@@ -6,25 +6,44 @@ import type { WmsWorkspace } from '@one/wms';
  *
  * 真相源分治：定义存 Profile 配置层（core.ai 模块 settings.agents，慢通道可写：
  * propose → confirm），读取方窄化 + 兜底（脏面防御，与 readWmsSettings 同模式）——
- * 未配置 / 清空 / 全部非法 → 回退内置三件套（general / readonly / config），
+ * 未配置 / 清空 / 全部非法 → 回退内置四件套（general / readonly / config / integration），
  * 零种子事件，符合「未配置 = 缺省」惯例。
  *
- * 权限语义（三件套的关键矩阵，M16 拍板）：
- *  - general：全量工具 − profile.propose（业务读写，不能改配置）；
+ * 权限语义：
+ *  - general：全量工具 − profile.propose − 对接写（业务读写，不能改配置，也不能改对接）；
  *  - readonly：仅 permission='read' 的工具；
- *  - config：read 全量 + profile.propose（能提议配置，无业务写）。
- * 「改配置」是高权限动作：使用 AI（对话）与配置 AI（管理页）分属不同通道。
+ *  - config：read 全量 + profile.propose（能提议仓库配置，无业务写，不能改对接）；
+ *  - integration：对接需要的查询 + 编码对照 + integration.propose（只起草对接，不改别的配置）。
+ * 「改配置」和「改对接」是两件高权限的事，助手和角色授权都分开。
  *
- * 这三名若仍按上面的策略授权（没有 toolGrant='custom'，清单里也没有策略之外的工具），
+ * 这四名若仍按上面的策略授权（没有 toolGrant='custom'，清单里也没有策略之外的工具），
  * 读取时按当前工具总线重算。后加的波次、调拨、报损、报表等会自动补上。
  * 人设和说明若还是内置原文，一并换成现在的说法。管理页改过授权后写上
  * toolGrant='custom'，之后以保存的清单为准。
+ *
+ * 旧清单里还没有系统对接助手时，只要助手清单版本低于 AGENT_CATALOG_REVISION，
+ * 读取时补上它。管理页保存会把版本写成当前值，之后以保存的清单为准。
  */
 
 /** core.ai 模块 id（settings.agents 的落点；区别于审计 actor 前缀 'ai:{id}'） */
 export const AI_MODULE_ID = 'core.ai';
 
-/** 工具元数据最小面（内置三件套的装配输入；handler 不可见——AI 上下文安全） */
+/** 管理页保存助手清单时写下的版本。低于它的旧清单会补上当时还没有的内置助手。 */
+export const AGENT_CATALOG_REVISION = 2;
+
+/** 对接写工具：不进通用助手，也不进配置助手。 */
+const INTEGRATION_ACTOR_TOOLS = new Set(['integration.propose', 'integration.code.bind', 'integration.code.unbind']);
+
+/** 系统对接助手能看的查询组。和助手管理页的分组同一条规则。 */
+const INTEGRATION_READ_GROUPS = new Set(['profile', 'integration', 'sku', 'partner', 'warehouse', 'location']);
+
+function agentGroup(toolId: string): string {
+  const parts = toolId.split('.');
+  const raw = parts[0] === 'wms' && parts.length >= 2 && parts[1] ? parts[1] : parts[0] || toolId;
+  return raw === 'ledger' ? 'inventory' : raw;
+}
+
+/** 工具元数据最小面（内置助手的装配输入；handler 不可见——AI 上下文安全） */
 export interface AgentToolRef {
   id: string;
   permission: 'read' | 'write';
@@ -48,7 +67,7 @@ export interface AgentDefinition {
   /** 模型覆盖（如 'qwen3:8b'）：缺省用进程级 AI 配置 */
   model?: string;
   /**
-   * 三件套的授权来源。default：工具随内置策略跟着总线走。
+   * 内置助手的授权来源。default：工具随内置策略跟着总线走。
    * custom：用 tools 里保存的清单，后来新增的工具不会自动加进来。
    */
   toolGrant?: 'default' | 'custom';
@@ -66,6 +85,7 @@ const FACTORY_PERSONA: Record<string, { descriptions: string[]; prompts: string[
     prompts: [
       '你是通用仓库助手：可以查询库存、管理 SKU 与单据、执行出入库操作。',
       '你是通用仓库助手：可以查询，也可以办理入库、出库、拣货、波次、盘点、调拨、报损、补货、主数据和报表。不能修改系统配置。',
+      '你是通用仓库助手：可以查询，也可以办理入库、出库、拣货、波次、盘点、调拨、报损、补货、主数据和报表。不能修改系统配置，也不能改外部系统对接。',
     ],
   },
   readonly: {
@@ -76,31 +96,54 @@ const FACTORY_PERSONA: Record<string, { descriptions: string[]; prompts: string[
     ],
   },
   config: {
-    descriptions: ['查询 + 起草配置变更提议（由用户确认生效）', '查看现状，并起草配置变更（确认后生效）'],
+    descriptions: [
+      '查询 + 起草配置变更提议（由用户确认生效）',
+      '查看现状，并起草配置变更（确认后生效）',
+      '查看现状，并起草仓库配置（确认后生效）。不管对接',
+    ],
     prompts: [
       '你是配置助手：帮助用户查看现状并起草配置变更提议。提议必须由用户亲自确认后才生效。',
       '你是配置助手：可以查看现状并起草配置变更提议。提议必须由用户亲自确认后才生效。不要直接修改库存、单据或其他业务数据。',
+      '你是配置助手：可以查看现状并起草仓库配置提议。提议必须由用户亲自确认后才生效。不要直接修改库存、单据或其他业务数据。不要起草对接外部系统的变更，那是系统对接助手的事。',
+    ],
+  },
+  integration: {
+    descriptions: ['起草外部系统对接，并维护编码对照（确认后生效）'],
+    prompts: [
+      '你是系统对接助手：只处理外部系统对接。可以查看货品、往来、仓库、库位和当前配置，可以绑定或解除编码对照，可以用 integration.propose 起草连接器配置。提议必须由用户亲自确认后才生效。不要改字段、流程、编号或其他模块，也不要直接修改库存和单据。',
     ],
   },
 };
 
 /**
- * 内置三件套（代码缺省）：工具矩阵按总线现状展开——将来新增工具自动进入
- * general（新业务工具）与 readonly / config（新读工具）。
+ * 内置四件套（代码缺省）：工具矩阵按总线现状展开——将来新增工具自动进入
+ * general（新业务工具，对接写除外）与 readonly / config（新读工具）。
+ * 对接写只进系统对接助手。
  */
 export function builtinAgentDefs(toolRefs: readonly AgentToolRef[]): AgentDefinition[] {
   const readIds = toolRefs.filter((t) => t.permission === 'read').map((t) => t.id);
   const configTools = toolRefs.some((t) => t.id === 'profile.propose')
     ? [...readIds, 'profile.propose']
     : readIds;
+  const integrationTools: string[] = [];
+  const seenIntegration = new Set<string>();
+  for (const tool of toolRefs) {
+    if (seenIntegration.has(tool.id) || tool.id === 'profile.propose') continue;
+    const take =
+      INTEGRATION_ACTOR_TOOLS.has(tool.id) ||
+      (tool.permission === 'read' && INTEGRATION_READ_GROUPS.has(agentGroup(tool.id)));
+    if (!take) continue;
+    seenIntegration.add(tool.id);
+    integrationTools.push(tool.id);
+  }
   return [
     {
       id: 'general',
       name: '通用助手',
       description: '查询和办理仓库业务（默认）',
       systemPrompt:
-        '你是通用仓库助手：可以查询，也可以办理入库、出库、拣货、波次、盘点、调拨、报损、补货、主数据和报表。不能修改系统配置。',
-      tools: toolRefs.filter((t) => t.id !== 'profile.propose').map((t) => t.id),
+        '你是通用仓库助手：可以查询，也可以办理入库、出库、拣货、波次、盘点、调拨、报损、补货、主数据和报表。不能修改系统配置，也不能改外部系统对接。',
+      tools: toolRefs.filter((t) => t.id !== 'profile.propose' && !INTEGRATION_ACTOR_TOOLS.has(t.id)).map((t) => t.id),
       toolGrant: 'default',
     },
     {
@@ -114,10 +157,19 @@ export function builtinAgentDefs(toolRefs: readonly AgentToolRef[]): AgentDefini
     {
       id: 'config',
       name: '配置助手',
-      description: '查看现状，并起草配置变更（确认后生效）',
+      description: '查看现状，并起草仓库配置（确认后生效）。不管对接',
       systemPrompt:
-        '你是配置助手：可以查看现状并起草配置变更提议。提议必须由用户亲自确认后才生效。不要直接修改库存、单据或其他业务数据。',
+        '你是配置助手：可以查看现状并起草仓库配置提议。提议必须由用户亲自确认后才生效。不要直接修改库存、单据或其他业务数据。不要起草对接外部系统的变更，那是系统对接助手的事。',
       tools: configTools,
+      toolGrant: 'default',
+    },
+    {
+      id: 'integration',
+      name: '系统对接助手',
+      description: '起草外部系统对接，并维护编码对照（确认后生效）',
+      systemPrompt:
+        '你是系统对接助手：只处理外部系统对接。可以查看货品、往来、仓库、库位和当前配置，可以绑定或解除编码对照，可以用 integration.propose 起草连接器配置。提议必须由用户亲自确认后才生效。不要改字段、流程、编号或其他模块，也不要直接修改库存和单据。',
+      tools: integrationTools,
       toolGrant: 'default',
     },
   ];
@@ -130,7 +182,7 @@ function isFactoryPersona(saved: AgentDefinition): boolean {
 }
 
 /**
- * 三件套仍走内置策略时，用当前总线补齐工具。
+ * 内置助手仍走内置策略时，用当前总线补齐工具。
  * 授权被改过（toolGrant=custom，或清单里有策略之外的工具，或被清空）则保持原样。
  */
 function alignBuiltinTools(saved: AgentDefinition, builtin: AgentDefinition | undefined): AgentDefinition {
@@ -168,13 +220,15 @@ function asAgentDef(raw: unknown): AgentDefinition | undefined {
 }
 
 /**
- * 读助手定义清单：core.ai settings.agents（配置面）→ 内置三件套（缺省面）。
+ * 读助手定义清单：core.ai settings.agents（配置面）→ 内置四件套（缺省面）。
  * 配置了但全部非法 / 清空 = 恢复内置（与「未配置」同归）。重复 id 保留先到者（确定性）。
- * 三件套若还按内置策略授权，工具按当前总线重算，不沿用早先保存的旧清单。
+ * 内置助手若还按内置策略授权，工具按当前总线重算，不沿用早先保存的旧清单。
+ * 清单版本低于 AGENT_CATALOG_REVISION 时，缺的系统对接助手会补上。
  */
 export function readAgentDefs(ws: WmsWorkspace): AgentDefinition[] {
   const builtins = builtinAgentDefs(ws.tools.list());
-  const raw = ws.profile.getSnapshot().modules[AI_MODULE_ID]?.settings?.agents;
+  const settings = ws.profile.getSnapshot().modules[AI_MODULE_ID]?.settings;
+  const raw = settings?.agents;
   if (!Array.isArray(raw)) return builtins;
 
   const defs: AgentDefinition[] = [];
@@ -187,7 +241,20 @@ export function readAgentDefs(ws: WmsWorkspace): AgentDefinition[] {
   }
   if (defs.length === 0) return builtins;
   const byId = new Map(builtins.map((def) => [def.id, def]));
-  return defs.map((def) => alignBuiltinTools(def, byId.get(def.id)));
+  const aligned = defs.map((def) => alignBuiltinTools(def, byId.get(def.id)));
+  return mergeCatalog(aligned, builtins, settings?.agentCatalogRevision);
+}
+
+/** 旧清单没有系统对接助手时补上。管理页保存过当前版本之后，不再补。 */
+function mergeCatalog(
+  defs: AgentDefinition[],
+  builtins: readonly AgentDefinition[],
+  revision: unknown,
+): AgentDefinition[] {
+  if (typeof revision === 'number' && revision >= AGENT_CATALOG_REVISION) return defs;
+  if (defs.some((def) => def.id === 'integration')) return defs;
+  const integration = builtins.find((def) => def.id === 'integration');
+  return integration ? [...defs, integration] : defs;
 }
 
 /**
@@ -213,9 +280,14 @@ export function aiModuleManifest(): ModuleManifest {
             type: 'array',
             description:
               '助手定义清单（整体替换）：每项 { id, name, description, systemPrompt, tools, model?, allowedRoles? }，' +
-              'tools 取工具总线 id（GET /api/agents 返回 tools 目录）。清单为空或全部非法时回退内置三件套' +
-              '（general / readonly / config）',
+              'tools 取工具总线 id（GET /api/agents 返回 tools 目录）。清单为空或全部非法时回退内置四件套' +
+              '（general / readonly / config / integration）',
             default: [],
+          },
+          agentCatalogRevision: {
+            type: 'integer',
+            description:
+              '助手清单版本。低于当前版本时，读取会补上当时还没有的内置助手。管理页保存后写成当前版本。',
           },
         },
       },

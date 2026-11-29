@@ -364,11 +364,18 @@ export function readOnlyIds(catalog: readonly AgentToolInfo[]): string[] {
   return ids;
 }
 
-const DEFAULT_AGENT_IDS = new Set(['general', 'readonly', 'config']);
+const DEFAULT_AGENT_IDS = new Set(['general', 'readonly', 'config', 'integration']);
+
+/** 和 packages/ai 的 INTEGRATION_ACTOR_TOOLS 同一份。对接写不进通用助手和配置助手。 */
+const INTEGRATION_ACTOR_TOOLS = new Set(['integration.propose', 'integration.code.bind', 'integration.code.unbind']);
+
+/** 系统对接助手能看的查询组。 */
+const INTEGRATION_READ_GROUPS = new Set(['profile', 'integration', 'sku', 'partner', 'warehouse', 'location']);
 
 /**
- * 三件套的内置授权。和 packages/ai 的 builtinAgentDefs 同一条规则：
- * 通用助手去掉 profile.propose，只读只要查询，配置是查询再加提议。
+ * 内置助手的授权。和 packages/ai 的 builtinAgentDefs 同一条规则：
+ * 通用助手去掉配置提议和对接写，只读只要查询，配置是查询再加仓库配置提议，
+ * 系统对接助手只要对接用得到的查询、编码对照和对接提议。
  * 应用包不依赖 @one/ai，所以这里按目录重算一份，用来判断有没有改过授权。
  */
 export function defaultToolIds(agentId: string, catalog: readonly AgentToolInfo[]): string[] | null {
@@ -380,7 +387,12 @@ export function defaultToolIds(agentId: string, catalog: readonly AgentToolInfo[
     seen.add(tool.id);
     const read = tool.permission === 'read';
     const propose = tool.id === 'profile.propose';
-    const take = agentId === 'general' ? !propose : agentId === 'readonly' ? read : read || propose;
+    const integrationWrite = INTEGRATION_ACTOR_TOOLS.has(tool.id);
+    let take = false;
+    if (agentId === 'general') take = !propose && !integrationWrite;
+    else if (agentId === 'readonly') take = read;
+    else if (agentId === 'config') take = read || propose;
+    else take = integrationWrite || (read && INTEGRATION_READ_GROUPS.has(toolGroupId(tool.id)));
     if (take) ids.push(tool.id);
   }
   return ids;

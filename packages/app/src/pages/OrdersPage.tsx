@@ -14,8 +14,9 @@ import PageHeader from '../components/PageHeader';
 import { OrderSheetPort } from '../components/sheet-specs';
 import { PrintRoot, PrintSelectionBar, PrintStyle, usePrintSession } from '../components/print-preview';
 import { OrderPrintSheet } from '../components/print-sheets';
+import { readTemplate } from '../lib/print-template';
 import { serverPagination, monoCell } from '../components/table-style';
-import { fmtQty } from '../lib/format';
+import { fmtMoney, fmtQty, orderAmount } from '../lib/format';
 import { useAppNav } from '../app-nav';
 import OrderCreatePage from './OrderCreatePage';
 
@@ -164,6 +165,8 @@ export default function OrdersPage({ direction }: { direction: 'in' | 'out' }) {
     });
   };
 
+  const priceOn = snapshot.data?.modules['module.price']?.enabled === true;
+  const showAmount = priceOn || visibleOrders.some((order) => orderAmount(order.lines) != null);
   const columns: ColumnsType<Order> = [
     {
       title: '单号',
@@ -245,6 +248,19 @@ export default function OrdersPage({ direction }: { direction: 'in' | 'out' }) {
           <Typography.Text type="secondary">-</Typography.Text>
         ),
     },
+    ...(showAmount
+      ? [
+          {
+            title: '金额',
+            key: 'amount',
+            align: 'right' as const,
+            render: (_: unknown, r: Order) => {
+              const amount = orderAmount(r.lines);
+              return amount == null ? <Typography.Text type="secondary">—</Typography.Text> : fmtMoney(amount);
+            },
+          },
+        ]
+      : []),
     { title: '备注', dataIndex: 'note', key: 'note', render: (v: string | null) => v ?? '-' },
     {
       title: '更新时间',
@@ -558,7 +574,10 @@ export default function OrdersPage({ direction }: { direction: 'in' | 'out' }) {
         docs={session.printDocs}
         renderDoc={(order) => <OrderPrintSheet order={order} />}
       />
-      <PrintStyle rootId="order-print-area" />
+      <PrintStyle
+        rootId="order-print-area"
+        paper={readTemplate(snapshot.data?.modules['core.wms']?.settings, direction === 'in' ? 'order.in' : 'order.out').paper}
+      />
     </div>
   );
 }

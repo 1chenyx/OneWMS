@@ -60,6 +60,7 @@ import {
   prepareOrderLineSerials,
   rejectSerialLinesWhenOff,
 } from '../state/serial-policy.js';
+import { applyLinePrices, priceEnabled, sumMoney } from '../state/price-policy.js';
 import { def, type WorkspaceResolver } from './tool-def.js';
 
 export interface OrderTransitionResult {
@@ -364,6 +365,8 @@ export function createOrderTools(resolveWorkspace: WorkspaceResolver): ToolDefin
       batchNo?: string;
       batchExpiryDate?: string;
       serials?: string[];
+      /** 单价（module.price），按基本单位。不传则入库用成本价、出库用售价；null = 这行不标价 */
+      unitPrice?: number | null;
     }[];
     orderNo?: string;
     note?: string;
@@ -379,7 +382,7 @@ export function createOrderTools(resolveWorkspace: WorkspaceResolver): ToolDefin
     id: 'wms.order.create',
     label: '创建出入库单',
     description:
-      '创建一张入库单或出库单。direction 取 in（入库）/ out（出库）；lines 是商品明细（SKU 编码 + 数量 + 可选库位编码 + 可选批次编码，数量必须是正数，支持 3 位小数——散装/称重场景，如 0.5 表示半斤）。数量按 SKU 的基本单位计；SKU 定义了包装单位（wms.sku.create 的 packages，如 1 箱 = 24 瓶）时行上可传 unit 选包装单位录入（quantity 填 2 箱就是 2），系统自动换算成基本单位入账，库存恒按基本单位记。行上的 locationCode 指定收货上架/发货扣减的库位（缺省为默认库位 DEFAULT）。库位划进了库区时，收货、客退、拣货发货、退供要符合该库区的分类；未分区和 DEFAULT 不限制，工作区关掉的分类也不再限制；batchNo 指定批次（缺省为虚拟批次 DEFAULT）：入库行声明批次并可带 batchExpiryDate 效期（YYYY-MM-DD，同批次后继必须一致）。出库行写了批次就只扣该批次；没写批次的行按仓库统一的分配策略扣。出库在建单时就按落定后的每一桶校验余量、别人的拣货占用、冻结和过期拦截，不够就拒绝且不产生单据；改明细同样校验。入库建单不查库存。可选 partnerCode 关联往来单位（入库单选供应商，出库单选客户，种类不匹配会被拒绝）。批次怎么扣不在单据上指定，是 core.wms 设置 defaultAllocation（strict=严格桶不分配，没写批次只扣 DEFAULT / fifo=先进先出 / fefo=先到期先出，缺省 strict）。fifo 或 fefo 时，没写批次的行在该行库位内拆成具体批次，一行可拆多批；写了批次的行不参与拆分。要改规则用 profile.propose 改 /modules/core.wms/settings/defaultAllocation，确认后生效，不要传 allocation。退货单不按分配策略拆行。同单同 SKU 可分不同库位/批次多行，但同 SKU 同库位同批次不可重复。orderNo 不传或空着则按编号规则生成（普通入库、出库、预报、客退、退供各用各的模板），传了就用传入的。module.return 启用时可传 returnOf 原单号：入库单退已发货的出库单（客退，收货时加库存），出库单退已收货的入库单（退供，发货时扣库存）。数量按 SKU 和批次不能超过原单已入账再减去未取消的退货，批次必须是原单上的批次，不按分配策略拆行。不传 returnOf 就是普通出入库。停用后退货参数会被拒绝，已开出的退货单仍可继续流转。module.asn 启用时可传 asn=true 把入库单开成到货预报（状态已预报，可选 expectedAt 预计到货日 YYYY-MM-DD）：收货前不加库存，收到货再转入 received 才加库存，取消预报不动库存。不传 asn 就是直接入库。停用后预报参数会被拒绝，已经预报的单仍可收货或取消。预报不能同时是退货，也不能开出库单。写了批次或库位之后能不能换，也是仓库设置 specifiedBatchConstraint、specifiedLocationConstraint（prefer=可以换，lock=不能换），不要在单据上传这两个参数。没填的批次和库位不受这两项限制。退货单的批次始终锁定，序列号商品的库位和批次始终锁定。',
+      '创建一张入库单或出库单。direction 取 in（入库）/ out（出库）；lines 是商品明细（SKU 编码 + 数量 + 可选库位编码 + 可选批次编码，数量必须是正数，支持 3 位小数——散装/称重场景，如 0.5 表示半斤）。数量按 SKU 的基本单位计；SKU 定义了包装单位（wms.sku.create 的 packages，如 1 箱 = 24 瓶）时行上可传 unit 选包装单位录入（quantity 填 2 箱就是 2），系统自动换算成基本单位入账，库存恒按基本单位记。行上的 locationCode 指定收货上架/发货扣减的库位（缺省为默认库位 DEFAULT）。库位划进了库区时，收货、客退、拣货发货、退供要符合该库区的分类；未分区和 DEFAULT 不限制，工作区关掉的分类也不再限制；batchNo 指定批次（缺省为虚拟批次 DEFAULT）：入库行声明批次并可带 batchExpiryDate 效期（YYYY-MM-DD，同批次后继必须一致）。出库行写了批次就只扣该批次；没写批次的行按仓库统一的分配策略扣。出库在建单时就按落定后的每一桶校验余量、别人的拣货占用、冻结和过期拦截，不够就拒绝且不产生单据；改明细同样校验。入库建单不查库存。可选 partnerCode 关联往来单位（入库单选供应商，出库单选客户，种类不匹配会被拒绝）。批次怎么扣不在单据上指定，是 core.wms 设置 defaultAllocation（strict=严格桶不分配，没写批次只扣 DEFAULT / fifo=先进先出 / fefo=先到期先出，缺省 strict）。fifo 或 fefo 时，没写批次的行在该行库位内拆成具体批次，一行可拆多批；写了批次的行不参与拆分。要改规则用 profile.propose 改 /modules/core.wms/settings/defaultAllocation，确认后生效，不要传 allocation。退货单不按分配策略拆行。同单同 SKU 可分不同库位/批次多行，但同 SKU 同库位同批次不可重复。orderNo 不传或空着则按编号规则生成（普通入库、出库、预报、客退、退供各用各的模板），传了就用传入的。module.return 启用时可传 returnOf 原单号：入库单退已发货的出库单（客退，收货时加库存），出库单退已收货的入库单（退供，发货时扣库存）。数量按 SKU 和批次不能超过原单已入账再减去未取消的退货，批次必须是原单上的批次，不按分配策略拆行。不传 returnOf 就是普通出入库。停用后退货参数会被拒绝，已开出的退货单仍可继续流转。module.asn 启用时可传 asn=true 把入库单开成到货预报（状态已预报，可选 expectedAt 预计到货日 YYYY-MM-DD）：收货前不加库存，收到货再转入 received 才加库存，取消预报不动库存。不传 asn 就是直接入库。停用后预报参数会被拒绝，已经预报的单仍可收货或取消。预报不能同时是退货，也不能开出库单。写了批次或库位之后能不能换，也是仓库设置 specifiedBatchConstraint、specifiedLocationConstraint（prefer=可以换，lock=不能换），不要在单据上传这两个参数。没填的批次和库位不受这两项限制。退货单的批次始终锁定，序列号商品的库位和批次始终锁定。module.price 启用时行上可传 unitPrice（按基本单位）。不传时入库用商品成本价、出库用售价，退货沿用原单的单价；传 null 表示这行不标价。停用后单价参数会被拒绝，已记下的单价仍留在单据上。',
     permission: 'write',
     parameters: {
       type: 'object',
@@ -388,7 +391,7 @@ export function createOrderTools(resolveWorkspace: WorkspaceResolver): ToolDefin
         lines: {
           type: 'array',
           description:
-            '单据明细行，每行 { skuCode, quantity, unit?, locationCode?, batchNo?, batchExpiryDate? }。unit 是录入单位（可选）：缺省或填 SKU 的基本单位时 quantity 按基本单位计；填该 SKU 定义的包装单位（如 箱）时 quantity 按该单位计（如 2 箱），系统自动按换算比例换算成基本单位入账——库存恒按基本单位记，不要自己换算',
+            '单据明细行，每行 { skuCode, quantity, unit?, locationCode?, batchNo?, batchExpiryDate?, unitPrice? }。unit 是录入单位（可选）：缺省或填 SKU 的基本单位时 quantity 按基本单位计；填该 SKU 定义的包装单位（如 箱）时 quantity 按该单位计（如 2 箱），系统自动按换算比例换算成基本单位入账——库存恒按基本单位记，不要自己换算。unitPrice 是基本单位单价（module.price，可选）',
           items: { type: 'object' },
         },
         orderNo: {
@@ -450,7 +453,12 @@ export function createOrderTools(resolveWorkspace: WorkspaceResolver): ToolDefin
       const settings = readWmsSettings(ws);
       const effective = returnOf || params.direction !== 'out' ? 'strict' : settings.defaultAllocation;
       // 包装换算先于分配拆分：行 quantity 归一成基本单位，原录入暂存 entered 快照
-      const convertedLines = params.lines.map((l) => convertOrderLineUnit(ws, l));
+      const convertedLines = applyLinePrices(
+        ws,
+        params.direction,
+        params.lines.map((l) => convertOrderLineUnit(ws, l)),
+        pricedSourceLines(ws, returnOf),
+      );
       prepareOrderLineSerials(ws, params.direction, convertedLines, effective);
       const resolvedLines: UnitConvertedLine[] =
         effective !== 'strict'
@@ -576,6 +584,7 @@ export function createOrderTools(resolveWorkspace: WorkspaceResolver): ToolDefin
             batchExpiryDate: batch.batchExpiryDate,
             ...(l.enteredQty !== undefined ? { enteredQty: l.enteredQty, enteredUnit: l.enteredUnit } : {}),
             ...(l.serials && l.serials.length > 0 ? { serials: l.serials } : {}),
+            ...(typeof l.unitPrice === 'number' ? { unitPrice: l.unitPrice } : {}),
           };
         }),
         note: params.note,
@@ -650,7 +659,7 @@ export function createOrderTools(resolveWorkspace: WorkspaceResolver): ToolDefin
       '查询单据清单或单据详情。给 orderNo 返回该单详情（含明细行 lines：SKU 编码/数量/库位/批次，及往来单位），单据不存在会报错。' +
       '不给 orderNo 返回分页清单：direction（in=入库 / out=出库）、state（状态，如 created/received/completed——状态词汇由流程配置定义）、' +
       'from/to（创建时间 ISO 闭区间）均可选过滤。最新在前；limit 默认 20（上限 200）、offset 翻页；' +
-      '返回 { total, limit, offset, hasMore, rows }，行含 orderNo / direction / state / partnerCode / lineCount / totalQuantity / createdAt。' +
+      '返回 { total, limit, offset, hasMore, rows }，行含 orderNo / direction / state / partnerCode / lineCount / totalQuantity / createdAt。标了价的单另有 totalAmount。' +
       '查「最近的出入库单」「某状态的单据」「某单据的明细」用本工具；纯读操作。',
     permission: 'read',
     parameters: {
@@ -704,6 +713,7 @@ export function createOrderTools(resolveWorkspace: WorkspaceResolver): ToolDefin
             partnerName: partner?.name ?? null,
             lineCount: lines.length,
             totalQuantity: lines.reduce((a, l) => a + l.quantity, 0),
+            ...(sumMoney(lines) !== undefined ? { totalAmount: sumMoney(lines) } : {}),
             createdAt: order.createdAt,
             updatedAt: order.updatedAt,
           };
@@ -726,6 +736,8 @@ export function createOrderTools(resolveWorkspace: WorkspaceResolver): ToolDefin
       batchNo?: string;
       batchExpiryDate?: string;
       serials?: string[];
+      /** 单价（module.price），按基本单位。不传则入库用成本价、出库用售价；null = 这行不标价 */
+      unitPrice?: number | null;
     }[];
   }> = {
     id: 'wms.order.revise',
@@ -741,7 +753,8 @@ export function createOrderTools(resolveWorkspace: WorkspaceResolver): ToolDefin
       '出库明细按提交的行保存，不会重新做 fifo/fefo 拆分。' +
       '出库改明细时按落定后的每一桶校验余量、别人的拣货占用、冻结和过期拦截，不够就拒绝。' +
       '只传要改的字段；note / partnerCode / expectedAt 传 null 表示清空。lines 在场则整份替换，不能为空。' +
-      '数量按 SKU 基本单位计；行上可传 unit 选该 SKU 定义的包装单位录入（如 2 箱），系统自动换算成基本单位。',
+      '数量按 SKU 基本单位计；行上可传 unit 选该 SKU 定义的包装单位录入（如 2 箱），系统自动换算成基本单位。' +
+      'module.price 启用时行上可传 unitPrice（按基本单位）。不传则按入库成本价、出库售价重新带价，已有单价不会自动保留；要留住原来的价就原样传回。传 null 表示这行不标价。',
     permission: 'write',
     parameters: {
       type: 'object',
@@ -757,7 +770,7 @@ export function createOrderTools(resolveWorkspace: WorkspaceResolver): ToolDefin
         lines: {
           type: 'array',
           description:
-            '整份明细。在场则替换原明细。每行 { skuCode, quantity, unit?, locationCode?, batchNo?, batchExpiryDate?, serials? }。unit 是录入单位（可选）：缺省或基本单位 = quantity 按基本单位计；包装单位 = 自动换算成基本单位入账',
+            '整份明细。在场则替换原明细。每行 { skuCode, quantity, unit?, locationCode?, batchNo?, batchExpiryDate?, serials?, unitPrice? }。unit 是录入单位（可选）：缺省或基本单位 = quantity 按基本单位计；包装单位 = 自动换算成基本单位入账。unitPrice 是基本单位单价（module.price）',
           items: { type: 'object' },
         },
       },
@@ -799,6 +812,7 @@ export function createOrderTools(resolveWorkspace: WorkspaceResolver): ToolDefin
           batchNo: string;
           batchExpiryDate?: string;
           serials?: string[];
+          unitPrice?: number;
         }[];
       } = { orderId: order.id, orderNo: order.orderNo };
 
@@ -832,13 +846,32 @@ export function createOrderTools(resolveWorkspace: WorkspaceResolver): ToolDefin
         }
         rejectSerialLinesWhenOff(ws, lines);
         // 包装换算（revise 不做分配拆分——出库改明细按提交的行保存）
-        const convertedLines = lines.map((l) => convertOrderLineUnit(ws, l));
+        const convertedLines = applyLinePrices(
+          ws,
+          order.direction,
+          lines.map((l) => convertOrderLineUnit(ws, l)),
+          order.returnOfOrderId ? ws.orders.lines(order.returnOfOrderId) : undefined,
+        );
         const existing = ws.orders.lines(order.id).map((line) => ({
           skuCode: ws.skus.byId(line.skuId)?.skuCode,
           locationCode: codeOfLocation(ws, line.locationId),
           batchNo: line.batchNo,
           serials: line.serials ? [...line.serials] : undefined,
+          unitPrice: line.unitPrice,
         }));
+        // 价格模块关着时，改数量不能把已经记下的单价抹掉。带了单价键会在 applyLinePrices 里被拒绝。
+        if (!priceEnabled(ws)) {
+          for (const line of convertedLines) {
+            if (!line || typeof line.unitPrice === 'number') continue;
+            const batch = resolveBatch(line.batchNo, line.batchExpiryDate);
+            const location = resolveLocation(ws, line.locationCode);
+            const hit = existing.find(
+              (row) =>
+                row.skuCode === line.skuCode && row.locationCode === location.locationCode && row.batchNo === batch.batchNo,
+            );
+            if (typeof hit?.unitPrice === 'number') line.unitPrice = hit.unitPrice;
+          }
+        }
         for (const line of convertedLines) {
           if (!line || Object.hasOwn(line, 'serials')) continue;
           const batch = resolveBatch(line.batchNo, line.batchExpiryDate);
@@ -882,6 +915,7 @@ export function createOrderTools(resolveWorkspace: WorkspaceResolver): ToolDefin
             batchExpiryDate: batch.batchExpiryDate,
             ...(line.enteredQty !== undefined ? { enteredQty: line.enteredQty, enteredUnit: line.enteredUnit } : {}),
             ...(line.serials && line.serials.length > 0 ? { serials: line.serials } : {}),
+            ...(typeof line.unitPrice === 'number' ? { unitPrice: line.unitPrice } : {}),
           });
         }
         if (order.returnOfOrderId) {
@@ -949,6 +983,8 @@ interface UnitConvertedLine {
   serials?: string[];
   enteredQty?: number;
   enteredUnit?: string;
+  /** 基本单位单价。缺省 = 不标价 */
+  unitPrice?: number;
 }
 
 /**
@@ -977,6 +1013,13 @@ function convertOrderLineUnit(
 }
 
 /** 批次分配的拆分行不带录入快照（拆的是基本单位数量，原录入对拆出的桶没有意义） */
+/** 退货带价用的原单行。原单还不存在时先空着，后面的退货校验会拒绝。 */
+function pricedSourceLines(ws: WmsWorkspace, returnOf: string) {
+  if (!returnOf) return undefined;
+  const source = ws.orders.byNo(returnOf);
+  return source ? ws.orders.lines(source.id) : undefined;
+}
+
 function stripEntered(line: UnitConvertedLine): UnitConvertedLine {
   return { ...line, enteredQty: undefined, enteredUnit: undefined };
 }

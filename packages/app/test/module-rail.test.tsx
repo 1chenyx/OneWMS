@@ -187,7 +187,9 @@ describe('ModuleRail：悬停浮出功能网格', () => {
     expect(screen.getByText('规则')).toBeInTheDocument();
     expect(screen.getByText('模块')).toBeInTheDocument();
     expect(screen.getByText('对接')).toBeInTheDocument();
+    expect(screen.getByText('打印设置')).toBeInTheDocument();
     expect(screen.getByText('设置')).toBeInTheDocument();
+    expect(screen.queryByText('条码标签')).not.toBeInTheDocument();
     await user.click(screen.getByText('流程'));
     expect(screen.getByTestId('page').textContent).toBe('flows');
     await user.click(screen.getByRole('button', { name: '系统' }));
@@ -252,7 +254,7 @@ describe('ModuleRail：声明式模块的页面（B.6）', () => {
 
     await user.click(screen.getByRole('button', { name: '档案' }));
     expect(screen.getByText('设备品牌')).toBeInTheDocument();
-    expect(screen.getByText('SKU 管理')).toBeInTheDocument();
+    expect(screen.getByText('货品档案')).toBeInTheDocument();
     await user.click(screen.getByText('设备品牌'));
     expect(screen.getByTestId('page').textContent).toBe('ui.vendor.asset.brands');
   });

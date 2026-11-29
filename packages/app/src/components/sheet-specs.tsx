@@ -49,6 +49,20 @@ const skuColumns: ColumnsType<SkuImportRow> = previewColumns<SkuImportRow>([
     align: 'right',
     render: (value: number | null) => (value === null ? '-' : value),
   },
+  {
+    title: '成本价',
+    dataIndex: 'costPrice',
+    width: 90,
+    align: 'right',
+    render: (value: number | null) => (value === null ? '-' : value),
+  },
+  {
+    title: '售价',
+    dataIndex: 'salePrice',
+    width: 90,
+    align: 'right',
+    render: (value: number | null) => (value === null ? '-' : value),
+  },
 ]);
 
 const locationColumns: ColumnsType<LocationImportRow> = previewColumns<LocationImportRow>([
@@ -86,14 +100,21 @@ const orderColumns: ColumnsType<OrderImportRow> = previewColumns<OrderImportRow>
     align: 'right',
     render: (value: number | null) => (value === null ? '-' : value),
   },
+  {
+    title: '单价',
+    dataIndex: 'unitPrice',
+    width: 90,
+    align: 'right',
+    render: (value: number | null) => (value === null ? '-' : value),
+  },
 ]);
 
 function skuImportSpec(): ImportSpec<SkuImportRow> {
   return {
-    title: '导入 SKU',
+    title: '导入货品',
     hint: (
       <>
-        编码已存在就更新名称、单位、条码、安全库存（留空的列不改），不存在就新建。状态和自定义字段只随导出带出，导入不改。
+        编码已存在就更新名称、单位、条码、安全库存、成本价、售价（留空的列不改），不存在就新建。状态和自定义字段只随导出带出，导入不改。价格按基本单位，空单元格不会清空已有价格。
         <br />
         请用 Excel。以前的 CSV 也能选。条码、以 0 开头的编码请在 Excel 里设成文本，避免被当成数字。
       </>
@@ -103,7 +124,7 @@ function skuImportSpec(): ImportSpec<SkuImportRow> {
       sheetName: 'SKU',
       headers: [...SKU_IMPORT_HEADERS],
       rows: SKU_TEMPLATE_ROWS,
-      success: '模板已下载：编码必填；新建时名称必填；单位、条码、安全库存可留空',
+      success: '模板已下载：编码必填；新建时名称必填；单位、条码、安全库存、成本价、售价可留空',
     },
     columns: skuColumns,
     parse: async (table) => {
@@ -121,14 +142,25 @@ function skuImportSpec(): ImportSpec<SkuImportRow> {
           ...(row.unit ? { unit: row.unit } : {}),
           ...(row.barcode ? { barcode: row.barcode } : {}),
           ...(row.reorderPoint !== null ? { reorderPoint: row.reorderPoint } : {}),
+          ...(row.costPrice !== null ? { costPrice: row.costPrice } : {}),
+          ...(row.salePrice !== null ? { salePrice: row.salePrice } : {}),
         });
         return;
       }
-      const body: { name?: string; unit?: string; barcode?: string; reorderPoint?: number } = {};
+      const body: {
+        name?: string;
+        unit?: string;
+        barcode?: string;
+        reorderPoint?: number;
+        costPrice?: number;
+        salePrice?: number;
+      } = {};
       if (row.name) body.name = row.name;
       if (row.unit) body.unit = row.unit;
       if (row.barcode) body.barcode = row.barcode;
       if (row.reorderPoint !== null) body.reorderPoint = row.reorderPoint;
+      if (row.costPrice !== null) body.costPrice = row.costPrice;
+      if (row.salePrice !== null) body.salePrice = row.salePrice;
       if (Object.keys(body).length === 0) return;
       await api.updateSku(row.skuCode, body);
     },
@@ -140,7 +172,7 @@ export function SkuSheetPort({ extensions }: { extensions: readonly ExportExtens
   const jobs: ExportJob[] = [
     {
       key: 'skus',
-      label: 'SKU 档案',
+      label: '货品档案',
       filename: 'SKU档案',
       sheetName: 'SKU',
       build: async () => {
@@ -283,7 +315,7 @@ export function OrderSheetPort({
       <>
         每一行是一条明细。相同单号合并成一张单；单号留空则每行单独成单，单号由系统生成。只新建单据，已有单号会整单跳过，不会改旧单，也不会自动收货或出库。
         <br />
-        导入后单据停在「已创建」，要在本页点流转才会动库存。SKU、库位、往来单位都要先有档案。
+        导入后单据停在「已创建」，要在本页点流转才会动库存。SKU、库位、往来单位都要先有档案。单价按基本单位，留空则入库用成本价、出库用售价。
       </>
     ),
     template: {
@@ -326,6 +358,7 @@ export function OrderSheetPort({
           ...(row.locationCode ? { locationCode: row.locationCode } : {}),
           ...(row.batchNo ? { batchNo: row.batchNo } : {}),
           ...(row.batchExpiryDate ? { batchExpiryDate: row.batchExpiryDate } : {}),
+          ...(row.unitPrice !== null ? { unitPrice: row.unitPrice } : {}),
         })),
       });
     },
@@ -334,7 +367,14 @@ export function OrderSheetPort({
   return <SheetPort exports={jobs} importSpec={importSpec} />;
 }
 
-export function InventorySheetPort({ reservationOn }: { reservationOn: boolean }) {
+export function InventorySheetPort({
+  reservationOn,
+  priceOn = false,
+}: {
+  reservationOn: boolean;
+  /** 只在 SKU 合计上带成本价和库存金额 */
+  priceOn?: boolean;
+}) {
   const jobs: ExportJob[] = [
     {
       key: 'summary',
@@ -344,7 +384,7 @@ export function InventorySheetPort({ reservationOn }: { reservationOn: boolean }
       build: async () => {
         const list = await api.inventory();
         const showReserved = reservationOn || list.some((row) => (row.reserved ?? 0) > 0);
-        return buildInventorySummary(list, showReserved);
+        return buildInventorySummary(list, showReserved, priceOn);
       },
     },
     {
