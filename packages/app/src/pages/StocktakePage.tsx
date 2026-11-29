@@ -7,7 +7,6 @@ import {
   Checkbox,
   Form,
   Input,
-  InputNumber,
   Modal,
   Popconfirm,
   Progress,
@@ -35,6 +34,7 @@ import ScanInput from '../components/ScanInput';
 import PageHeader from '../components/PageHeader';
 import { useClientPagination, monoCell, numCell } from '../components/table-style';
 import { fmtQty } from '../lib/format';
+import { describeQty, findScanTarget, packageHint, parseQtyText } from '../lib/scan';
 
 /**
  * 盘点页（M17）：清单（状态 + 范围 + 进度）→ 新建（范围勾选）→ 明细
@@ -275,7 +275,8 @@ function CreateStocktakeModal({ open, onClose }: { open: boolean; onClose: () =>
  * 盘点明细：逐行账面快照 / 实盘数 / 当前账面 / 差异。盘点中可录实盘——
  * 失焦或回车即提交（每次录入 = 一条 counted 事件，重盘后到者胜）。
  * 草稿 keyed by 单号+桶：切换单据不串行；未修改的行不会重复提交。
- * 扫码定位（M18）：扫条码（或编码）把明细过滤到该 SKU 的行——同 SKU 多桶
+ * 实盘数认「120」或「5箱」：包装写法当场折成基本单位落草稿，提交后回到折算结果。
+ * 扫码定位（M18）：扫条码 / 编码 / 箱码把明细过滤到该 SKU 的行——同 SKU 多桶
  * （多库位/批次）全部列出供逐桶录数；Tag 可点 × 清除恢复全表。
  */
 function StocktakeDetailModal({ no, onClose }: { no: string | null; onClose: () => void }) {
@@ -286,6 +287,8 @@ function StocktakeDetailModal({ no, onClose }: { no: string | null; onClose: () 
   const close = useCloseStocktake();
   const { data: skus } = useSkus();
   const [drafts, setDrafts] = useState<Record<string, number>>({});
+  /** 实盘数输入框的文本层（录入中）：「5箱」在这层；草稿始终是折算后的基本单位数 */
+  const [texts, setTexts] = useState<Record<string, string | undefined>>({});
   const [scanFilter, setScanFilter] = useState('');
 
   const isOpen = detail.data?.state === 'created';
@@ -297,24 +300,48 @@ function StocktakeDetailModal({ no, onClose }: { no: string | null; onClose: () 
   }, [no]);
 
   const handleScan = (code: string) => {
-    // 条码优先，编码兜底（扫的可能是商品条码，手工输的可能是编码）
-    const sku = (skus ?? []).find((s) => s.barcode === code) ?? (skus ?? []).find((s) => s.skuCode === code);
-    if (!sku) {
+    // 基本条码 / 编码 / 箱码共用 lib/scan 解析；扫码只做定位（过滤到该 SKU 的行），不自动累计
+    const target = findScanTarget(skus ?? [], code);
+    if (!target) {
       message.warning(`没有条码/编码为 ${code} 的 SKU`);
       return;
     }
-    const hit = (detail.data?.lines ?? []).filter((l) => l.skuCode === sku.skuCode);
+    const hit = (detail.data?.lines ?? []).filter((l) => l.skuCode === target.sku.skuCode);
     if (hit.length === 0) {
-      message.warning(`SKU ${sku.skuCode} 不在盘点明细中`);
+      message.warning(`SKU ${target.sku.skuCode} 不在盘点明细中`);
       return;
     }
-    setScanFilter(sku.skuCode);
+    const hint = packageHint(target);
+    if (hint) message.info(`${hint}，实盘数可直接写 N${target.unit}`);
+    setScanFilter(target.sku.skuCode);
+  };
+
+  const skuOf = (l: StocktakeLine) => skus?.find((s) => s.skuCode === l.skuCode);
+
+  /** 这一行的实盘数（基本单位）：录入中以文本层为准（认不出 = null），否则取草稿 / 已盘值 */
+  const countedOf = (l: StocktakeLine): number | null => {
+    const typed = texts[lineKey(l)];
+    if (typed !== undefined) return parseQtyText(typed, skuOf(l))?.quantity ?? null;
+    return drafts[lineKey(l)] ?? l.countedQty ?? null;
+  };
+
+  /** 认不出的录入（「3盒」「12a」）作废：丢掉文本层与草稿，退回已盘值 */
+  const revert = (key: string) => {
+    setTexts((t) => ({ ...t, [key]: undefined }));
+    setDrafts((d) => {
+      const { [key]: _dropped, ...rest } = d;
+      return rest;
+    });
   };
 
   const commit = (line: StocktakeLine) => {
     if (!no) return;
-    const v = drafts[lineKey(line)];
-    if (v === undefined || v === line.countedQty) return; // 未修改不提交
+    const key = lineKey(line);
+    const v = countedOf(line);
+    if (texts[key] !== undefined && v === null) return revert(key);
+    // 落盘后输入框回到折算结果（如「5箱」→「120」）
+    setTexts((t) => ({ ...t, [key]: undefined }));
+    if (v === null || v === line.countedQty) return; // 未修改不提交
     count
       .mutateAsync({
         no,
@@ -325,7 +352,7 @@ function StocktakeDetailModal({ no, onClose }: { no: string | null; onClose: () 
           countedQty: v,
         },
       })
-      .then(() => message.success(`${line.skuCode} 实盘数已记录：${v}`))
+      .then(() => message.success(`${line.skuCode} 实盘数已记录：${describeQty(v, line.unit, skuOf(line)?.packages)}`))
       .catch((e) =>
         message.error(e instanceof ApiError ? e.message : `录入失败：${String(e)}`),
       );
@@ -363,23 +390,30 @@ function StocktakeDetailModal({ no, onClose }: { no: string | null; onClose: () 
       key: 'countedQty',
       align: 'right',
       onCell: numCell,
-      render: (_, l) =>
-        isOpen ? (
-          <InputNumber
+      render: (_, l) => {
+        if (!isOpen) return l.countedQty !== null ? fmtQty(l.countedQty, l.unit) : '未盘';
+        const key = lineKey(l);
+        // 录入中显示文本层；落盘后回到折算结果（先看草稿——明细回刷前 countedQty 还是旧值）
+        const base = drafts[key] ?? l.countedQty;
+        return (
+          <Input
             size="small"
-            min={0}
-            precision={3}
-            placeholder="待盘"
-            value={drafts[lineKey(l)] ?? l.countedQty ?? undefined}
-            onChange={(v) => {
-              if (v !== null) setDrafts((d) => ({ ...d, [lineKey(l)]: v }));
+            style={{ textAlign: 'right' }}
+            placeholder="待盘，如 120 或 5箱"
+            aria-label={`实盘数 ${l.skuCode} ${l.locationCode} ${l.batchNo}`}
+            value={texts[key] ?? (base !== null && base !== undefined ? String(base) : '')}
+            onChange={(e) => {
+              const raw = e.target.value;
+              setTexts((t) => ({ ...t, [key]: raw }));
+              // 认得出（「120」「5箱」）才更新草稿；认不出的留在文本层，失焦/回车时整条作废
+              const parsed = parseQtyText(raw, skuOf(l));
+              if (parsed) setDrafts((d) => ({ ...d, [key]: parsed.quantity }));
             }}
             onBlur={() => commit(l)}
             onPressEnter={() => commit(l)}
           />
-        ) : (
-          (l.countedQty !== null ? fmtQty(l.countedQty, l.unit) : '未盘')
-        ),
+        );
+      },
     },
     {
       title: '当前账面',
@@ -395,8 +429,8 @@ function StocktakeDetailModal({ no, onClose }: { no: string | null; onClose: () 
       align: 'right',
       onCell: numCell,
       render: (_, l) => {
-        const counted = drafts[lineKey(l)] ?? l.countedQty;
-        if (counted === null || counted === undefined) {
+        const counted = countedOf(l);
+        if (counted === null) {
           return <Typography.Text type="secondary">—</Typography.Text>;
         }
         const delta = counted - l.bookQty;
@@ -447,7 +481,7 @@ function StocktakeDetailModal({ no, onClose }: { no: string | null; onClose: () 
             {d.note ? <Typography.Text type="secondary">备注：{d.note}</Typography.Text> : null}
           </Space>
           <Space wrap>
-            <ScanInput onScan={handleScan} placeholder="扫码定位 SKU 行（条码或编码）" />
+            <ScanInput onScan={handleScan} placeholder="扫码定位 SKU 行（条码 / 编码 / 箱码）" />
             {scanFilter ? (
               <Tag closable onClose={() => setScanFilter('')} color="blue">
                 只显示 {scanFilter}
@@ -464,7 +498,7 @@ function StocktakeDetailModal({ no, onClose }: { no: string | null; onClose: () 
           />
           {isOpen ? (
             <Typography.Text type="secondary">
-              实盘数输入后失焦或回车即保存；同桶重盘后录覆盖先录。全部行录完后即可关单。
+              实盘数可写 120 或 5箱（按包装折算）。输入后失焦或回车即保存；同桶重盘后录覆盖先录。全部行录完后即可关单。
             </Typography.Text>
           ) : null}
         </Space>

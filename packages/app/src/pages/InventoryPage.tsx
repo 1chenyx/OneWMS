@@ -24,7 +24,8 @@ import PageHeader from '../components/PageHeader';
 import ReplenishModal from '../components/ReplenishModal';
 import { InventorySheetPort } from '../components/sheet-specs';
 import { serverPagination, monoCell, numCell } from '../components/table-style';
-import { fmtQty } from '../lib/format';
+import { fmtQty, fmtUnitWithPackages } from '../lib/format';
+import { findScanTarget, packageHint, parseDeltaText } from '../lib/scan';
 import { downloadXlsx, xlsxName } from '../lib/sheet';
 import { downloadCsv, fileStamp, toCsv } from '../lib/csv';
 
@@ -106,12 +107,15 @@ export default function InventoryPage() {
   };
 
   const handleScan = (code: string) => {
-    // 条码优先，编码兜底（扫的可能是商品条码，手工输的可能是编码）
-    const sku = (skus ?? []).find((s) => s.barcode === code) ?? (skus ?? []).find((s) => s.skuCode === code);
-    if (!sku) {
+    // 基本条码 / 编码 / 箱码共用 lib/scan 解析；箱码只用来定位 SKU，变化量在弹窗里写（带符号，方向由人定）
+    const target = findScanTarget(skus ?? [], code);
+    if (!target) {
       message.warning(`没有条码/编码为 ${code} 的 SKU`);
       return;
     }
+    const sku = target.sku;
+    const hint = packageHint(target);
+    if (hint) message.info(hint);
     const blank = { skuId: sku.id, skuCode: sku.skuCode, name: sku.name, quantity: 0 } as InventoryRow;
     const found = loaded.find((r) => r.skuCode === sku.skuCode);
     if (found || !isListPage(payload)) {
@@ -633,6 +637,7 @@ function splitSerialText(text: string | undefined): string[] {
 /**
  * 手工调整表单：delta 正数入库、负数出库；库存不可为负由服务端护栏兜底。
  * preset = 从行内进入（SKU 锁定）；null = 从顶部进入（SKU 下拉自选——空库存可录期初）。
+ * 数量变化认「20」「-5」「-1箱」：包装写法在提交前折成基本单位（服务端 delta 恒按基本单位计）。
  * module.serial 开启时可以填写序列号；关掉时不出现，空着也不下发。
  */
 function AdjustModal({
@@ -650,13 +655,19 @@ function AdjustModal({
   const { data: skus } = useSkus();
   const snapshot = useProfileSnapshot();
   const serialOn = snapshot.data?.modules['module.serial']?.enabled === true;
+  // useWatch 首帧为 undefined：从行内进入时用 preset 的 SKU 兜底
+  const watchedCode = Form.useWatch('skuCode', form) ?? preset?.skuCode;
+  const sku = (skus ?? []).find((s) => s.skuCode === watchedCode);
 
-  const submit = async (values: { skuCode: string; delta: number; reason?: string; serials?: string }) => {
+  const submit = async (values: { skuCode: string; delta: string; reason?: string; serials?: string }) => {
     const serials = splitSerialText(values.serials);
+    const target = (skus ?? []).find((s) => s.skuCode === values.skuCode);
+    const delta = parseDeltaText(values.delta, target);
+    if (delta === null || delta === 0) return; // 校验已拦，这里只兜类型
     try {
       const r = await adjust.mutateAsync({
         skuCode: values.skuCode,
-        delta: values.delta,
+        delta,
         reason: values.reason || undefined,
         ...(serials.length > 0 ? { serials } : {}),
       });
@@ -699,15 +710,27 @@ function AdjustModal({
         <Form.Item
           name="delta"
           label="数量变化"
+          extra={
+            sku?.packages?.length
+              ? `可按包装写：${fmtUnitWithPackages(sku.unit, sku.packages)}，如 -1${sku.packages[0].unit}`
+              : undefined
+          }
           rules={[
             { required: true, message: '请输入变化量' },
             {
-              validator: (_, v) =>
-                v === 0 ? Promise.reject(new Error('不能为 0')) : Promise.resolve(),
+              validator: (_, v) => {
+                const d = parseDeltaText(String(v ?? '').trim(), sku);
+                if (d === null)
+                  return Promise.reject(
+                    new Error(sku?.packages?.length ? '认不出：数字可带负号，单位可写包装，如 -1箱' : '认不出：数字可带负号，如 20 / -5 / 0.5'),
+                  );
+                return d === 0 ? Promise.reject(new Error('不能为 0')) : Promise.resolve();
+              },
             },
           ]}
+          dependencies={['skuCode']}
         >
-          <InputNumber style={{ width: '100%' }} precision={3} placeholder="如 20 / -5 / 0.5" />
+          <Input placeholder="如 20 / -5 / 0.5 / -1箱" />
         </Form.Item>
         <Form.Item name="reason" label="原因（可选，如 盘点 / 报损 / 期初）">
           <Input />

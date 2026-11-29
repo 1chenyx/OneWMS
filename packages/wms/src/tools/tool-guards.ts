@@ -43,11 +43,11 @@ function findBarcodeConflict(
   for (const sku of ws.skus.list()) {
     const self = sku.id === selfSkuId;
     if (sku.barcode === barcode && !(self && selfSlot === 'base')) {
-      return self ? `本 SKU 的基本条码` : `SKU ${sku.skuCode} 的基本条码`;
+      return self ? '本SKU的基本条码' : sku.skuCode;
     }
     for (const [unit, bc] of Object.entries(sku.packageBarcodes ?? {})) {
       if (bc === barcode && !(self && selfSlot === unit)) {
-        return self ? `本 SKU 的 ${unit} 码` : `SKU ${sku.skuCode} 的 ${unit} 码`;
+        return self ? `本SKU的${unit}码` : `SKU ${sku.skuCode}的${unit}码`;
       }
     }
   }

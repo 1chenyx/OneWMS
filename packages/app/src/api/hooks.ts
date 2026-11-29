@@ -97,6 +97,8 @@ export function useUpdateSku() {
         productCode?: string;
         variantAttrs?: Record<string, string>;
         extData?: Record<string, unknown>;
+        packages?: SkuPackage[];
+        packageBarcodes?: Record<string, string>;
       };
     }) => api.updateSku(params.skuCode, params.body),
     onSuccess: () => {

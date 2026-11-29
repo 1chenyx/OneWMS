@@ -49,7 +49,8 @@ const skusFixture = [
     updatedAt: '2026-11-07T08:00:00.000Z',
   },
   {
-    // 带包装换算：1 箱 = 24 瓶、1 包 = 6 瓶（开单可按包装录入，服务端折基本单位）
+    // 带包装换算：1 箱 = 24 瓶、1 包 = 6 瓶（开单可按包装录入，服务端折基本单位）；
+    // 箱码 690BOX：扫到即识别 C-3 且直接按「箱」入行
     id: 's-3',
     skuCode: 'C-3',
     barcode: null,
@@ -59,6 +60,7 @@ const skusFixture = [
       { unit: '箱', ratio: 24 },
       { unit: '包', ratio: 6 },
     ],
+    packageBarcodes: { 箱: '690BOX' },
     name: '可乐',
     status: 'active',
     extData: {},
@@ -345,6 +347,34 @@ describe('新建出入库单', () => {
     expect(createMock).toHaveBeenLastCalledWith({
       direction: 'in',
       lines: [{ skuCode: 'A-1', quantity: 1 }],
+    });
+  });
+
+  it('扫箱码：直接按箱入行（预览 = 24 瓶），再扫累计箱数；扫基本码另起按瓶的行不混算', async () => {
+    const user = userEvent.setup();
+    render(wrap(<OrdersPage direction="in" />));
+    await user.click(screen.getByRole('button', { name: /新建单据/ }));
+
+    await user.type(screen.getByPlaceholderText(/扫条码或编码/), '690BOX{Enter}');
+    expect(await screen.findByText(/已记入 C-3 · 可乐（按箱）/)).toBeInTheDocument();
+    expect(await screen.findByText('= 24 瓶')).toBeInTheDocument();
+
+    // 再扫一枪箱码 → 同货同单位累计：2 箱
+    await user.type(screen.getByPlaceholderText(/扫条码或编码/), '690BOX{Enter}');
+    expect(await screen.findByText('= 48 瓶')).toBeInTheDocument();
+
+    // 扫 SKU 编码（基本单位语义）→ 另起一行按瓶记，不并进箱行（消息不带「按箱」）
+    await user.type(screen.getByPlaceholderText(/扫条码或编码/), 'C-3{Enter}');
+    expect(await screen.findByText('已记入 C-3 · 可乐')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: '保存单据' }));
+    await waitFor(() => expect(createMock).toHaveBeenCalledTimes(1));
+    expect(createMock).toHaveBeenCalledWith({
+      direction: 'in',
+      lines: [
+        { skuCode: 'C-3', quantity: 2, unit: '箱' },
+        { skuCode: 'C-3', quantity: 1 },
+      ],
     });
   });
 

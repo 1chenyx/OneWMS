@@ -8,6 +8,7 @@ import { allocateCode } from '../numbering/allocate.js';
 import {
   assertBarcodeFree,
   normalizeBarcode,
+  normalizePackageBarcodes,
   normalizePackages,
   resolveVariantAttachment,
 } from './tool-guards.js';
@@ -35,6 +36,7 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
     reorderPoint?: number;
     unit?: string;
     packages?: SkuPackageDef[];
+    packageBarcodes?: Record<string, string>;
     serialTracked?: boolean;
     productCode?: string;
     variantAttrs?: Record<string, string>;
@@ -43,7 +45,7 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
     id: 'wms.sku.create',
     label: '创建 SKU',
     description:
-      '创建一个新的 SKU（库存商品）。skuCode 是全库唯一的商品编码，不传或空着则按编号规则（sku）生成；挂多规格商品时不传 skuCode 会自动生成「商品码-取值」样式（如 T-SHIRT-红-S）。name 是商品名称；可选 barcode 条码（扫码枪识读用，同库唯一，多个 SKU 不可共用）；可选 reorderPoint 安全库存（低库存预警阈值，可用量低于它时进预警清单，0 或不传 = 不预警）；可选 unit 数量单位（如 kg / 箱 / 件，散装称重商品建议填写，单据与标签会跟随显示）——定义包装换算时它是基本单位；可选 packages 包装单位（如 [{"unit":"箱","ratio":24}] = 1 箱 = 24 个基本单位；单据行可选包装单位录入，系统自动换算成基本单位入账，库存恒按基本单位记）；unit / packages 都不传 = 继承所属商品的默认基本单位与默认包装（多规格商品的惯例：单位在商品上设一次，各规格自动沿用），传了即本 SKU 单独设置；多规格：productCode 挂到所属商品（wms.product.create 先建并声明 specDims），variantAttrs 声明规格组合（如 {"颜色":"红","尺码":"S"}，键值须与商品维度对齐，同商品下组合唯一）；可选 extData 携带自定义扩展字段（如规格、保质期）。',
+      '创建一个新的 SKU（库存商品）。skuCode 是全库唯一的商品编码，不传或空着则按编号规则（sku）生成；挂多规格商品时不传 skuCode 会自动生成「商品码-取值」样式（如 T-SHIRT-红-S）。name 是商品名称；可选 barcode 条码（扫码枪识读用，同库唯一，多个 SKU 不可共用）；可选 reorderPoint 安全库存（低库存预警阈值，可用量低于它时进预警清单，0 或不传 = 不预警）；可选 unit 数量单位（如 kg / 箱 / 件，散装称重商品建议填写，单据与标签会跟随显示）——定义包装换算时它是基本单位；可选 packages 包装单位（如 [{"unit":"箱","ratio":24}] = 1 箱 = 24 个基本单位；单据行可选包装单位录入，系统自动换算成基本单位入账，库存恒按基本单位记）；可选 packageBarcodes 包装级条码/箱码（如 {"箱":"690..."}：扫到即识别本 SKU 并按「箱」录入；键必须是定义过的包装单位，全库所有码位互不重码）；unit / packages 都不传 = 继承所属商品的默认基本单位与默认包装（多规格商品的惯例：单位在商品上设一次，各规格自动沿用），传了即本 SKU 单独设置；多规格：productCode 挂到所属商品（wms.product.create 先建并声明 specDims），variantAttrs 声明规格组合（如 {"颜色":"红","尺码":"S"}，键值须与商品维度对齐，同商品下组合唯一）；可选 extData 携带自定义扩展字段（如规格、保质期）。',
     permission: 'write',
     parameters: {
       type: 'object',
@@ -64,6 +66,11 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
         packages: {
           ...packagesSchema,
           description: `${packagesSchema.description}；挂了商品且不传 = 继承商品的默认包装`,
+        },
+        packageBarcodes: {
+          type: 'object',
+          description:
+            '包装级条码/箱码（可选）：{"箱":"690..."}——扫这个码 = 识别该 SKU 并按「箱」录入。键必须是本 SKU 定义过（或继承）的包装单位；全库所有码位（基本条码 + 各包装条码）互不重码',
         },
         serialTracked: {
           type: 'boolean',
@@ -103,6 +110,12 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
       // SKU 自己没填单位时回落到所属商品的默认单位（继承，读取层解析）
       const packages =
         params.packages === undefined ? undefined : normalizePackages(params.packages, unit ?? attach?.product.unit ?? null);
+      // 包装级条码（箱码）：键须对齐「本次生效的包装单位」（自有，否则商品的默认）
+      const effectivePackages = packages && packages.length > 0 ? packages : (attach?.product.packages ?? []);
+      const packageBarcodes =
+        params.packageBarcodes === undefined
+          ? undefined
+          : normalizePackageBarcodes(params.packageBarcodes, effectivePackages.map((p) => p.unit), ws);
       const skuId = randomUUID();
       ctx.appendEvent(WMS_EVENT_TYPES.skuCreated, {
         skuId,
@@ -112,6 +125,7 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
         reorderPoint: params.reorderPoint ?? 0,
         unit,
         ...(packages && packages.length > 0 ? { packages } : {}),
+        ...(packageBarcodes && Object.keys(packageBarcodes).length > 0 ? { packageBarcodes } : {}),
         ...(params.serialTracked === true ? { serialTracked: true } : {}),
         ...(attach
           ? {
@@ -130,6 +144,7 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
         reorderPoint: params.reorderPoint ?? 0,
         unit: unit ?? null,
         ...(packages && packages.length > 0 ? { packages } : {}),
+        ...(packageBarcodes && Object.keys(packageBarcodes).length > 0 ? { packageBarcodes } : {}),
         ...(attach ? { productCode: attach.product.productCode, variantAttrs: attach.variantAttrs } : {}),
       };
     },
@@ -142,6 +157,7 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
     reorderPoint?: number;
     unit?: string;
     packages?: SkuPackageDef[];
+    packageBarcodes?: Record<string, string>;
     serialTracked?: boolean;
     productCode?: string;
     variantAttrs?: Record<string, string>;
@@ -150,7 +166,7 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
     id: 'wms.sku.update',
     label: '更新 SKU',
     description:
-      '更新已有 SKU 的名称、条码、安全库存、单位、包装单位、规格挂靠或扩展字段。只传需要修改的字段，未传字段保持不变。barcode 条码同库唯一（已绑定其他 SKU 的条码会被拒绝）；reorderPoint 显式传才改（传 0 = 关闭该 SKU 的低库存预警）；unit 传空串 = 清空单位；packages 包装单位整体替换（如 [{"unit":"箱","ratio":24}]，传 [] = 清空全部包装单位；改比例只影响之后开的单据，已开单的录入快照不变）；多规格：productCode 换挂商品（目标须启用中，组合对齐其 specDims 且同商品下不被占用），variantAttrs 改组合（不传 productCode 时沿用现挂商品）；不支持脱挂回独立商品——历史单据引用关系保持稳定。停用/启用走 wms.sku.archive / wms.sku.unarchive。',
+      '更新已有 SKU 的名称、条码、安全库存、单位、包装单位、规格挂靠或扩展字段。只传需要修改的字段，未传字段保持不变。barcode 条码同库唯一（已绑定其他 SKU 的条码会被拒绝）；reorderPoint 显式传才改（传 0 = 关闭该 SKU 的低库存预警）；unit 传空串 = 清空单位；packages 包装单位整体替换（如 [{"unit":"箱","ratio":24}]，传 [] = 清空全部包装单位；改比例只影响之后开的单据，已开单的录入快照不变）；packageBarcodes 包装级条码/箱码整体替换（如 {"箱":"690..."}，传 {} = 清空；键须对齐 SKU 的包装单位，全库所有码位互不重码）；多规格：productCode 换挂商品（目标须启用中，组合对齐其 specDims 且同商品下不被占用），variantAttrs 改组合（不传 productCode 时沿用现挂商品）；不支持脱挂回独立商品——历史单据引用关系保持稳定。停用/启用走 wms.sku.archive / wms.sku.unarchive。',
     permission: 'write',
     parameters: {
       type: 'object',
@@ -169,6 +185,11 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
         },
         unit: { type: 'string', description: '新的数量单位（可选；不传保持不变，传空串 = 清空）' },
         packages: { ...packagesSchema, description: `${packagesSchema.description}（更新时整体替换；不传 = 不改，传 [] = 清空。改比例或删包装不影响已开单据）` },
+        packageBarcodes: {
+          type: 'object',
+          description:
+            '新的包装级条码/箱码（可选，整体替换；不传 = 不改，传 {} = 清空）：{"箱":"690..."}——扫这个码 = 识别该 SKU 并按「箱」录入。键须对齐 SKU 本次生效的包装单位（自有或商品的默认），全库所有码位互不重码',
+        },
         serialTracked: {
           type: 'boolean',
           description: '按序列号管理（可选，module.serial）。不传 = 不改。已有库存不能改成按号管理；还有在库序列号不能取消',
@@ -212,6 +233,19 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
       const effectiveUnit = (unit ?? (sku.unit || null)) || null;
       const packages =
         params.packages === undefined ? undefined : normalizePackages(params.packages, effectiveUnit);
+      // 包装级条码（箱码）：键须对齐「本次生效的包装单位」——
+      // 不传 packages = 现值（自有或继承）；传 [] = 清空自有 → 回落到商品默认；传新表 = 新表
+      const attachedProduct = sku.productId ? ws.products.byId(sku.productId) : undefined;
+      const nextPackages =
+        params.packages === undefined
+          ? (sku.packages ?? [])
+          : packages && packages.length > 0
+            ? packages
+            : (attachedProduct?.packages ?? []);
+      const packageBarcodes =
+        params.packageBarcodes === undefined
+          ? undefined
+          : normalizePackageBarcodes(params.packageBarcodes, nextPackages.map((p) => p.unit), ws, sku.id);
       ctx.appendEvent(WMS_EVENT_TYPES.skuUpdated, {
         skuId: sku.id,
         skuCode: sku.skuCode,
@@ -220,6 +254,7 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
         reorderPoint: params.reorderPoint,
         unit,
         ...(packages !== undefined ? { packages } : {}),
+        ...(packageBarcodes !== undefined ? { packageBarcodes } : {}),
         ...(Object.hasOwn(params, 'serialTracked') ? { serialTracked: params.serialTracked } : {}),
         ...(attach
           ? {
@@ -242,6 +277,12 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
         reorderPoint: params.reorderPoint ?? sku.reorderPoint,
         unit: unit === undefined ? sku.unit : unit || null,
         packages: packages === undefined ? (sku.packages ?? null) : packages.length > 0 ? packages : null,
+        packageBarcodes:
+          packageBarcodes === undefined
+            ? (sku.packageBarcodes ?? null)
+            : Object.keys(packageBarcodes).length > 0
+              ? packageBarcodes
+              : null,
         ...(attach ? { productCode: attach.product.productCode, variantAttrs: attach.variantAttrs } : {}),
       };
     },
@@ -316,21 +357,36 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
     id: 'wms.sku.resolve',
     label: '条码解析',
     description:
-      '按条码解析 SKU：给定扫码枪扫出的条码（同库唯一），返回对应的 SKU（skuId、编码、名称、条码）。条码未登记会报 SKU 不存在。纯读操作——幂等，不产生事件。扫码枪录入单据/盘点前先经本工具换算成 SKU 编码。',
+      '按条码解析 SKU：给定扫码枪扫出的条码（同库所有码位——基本条码与各 SKU 的包装级条码/箱码——互不重码），返回对应的 SKU（skuId、编码、名称、条码）。扫到的是包装级条码时额外返回 package（{unit, ratio}）——数量要按该包装单位计（如扫箱码得 1 箱，不是 1 个基本单位）。条码未登记会报 SKU 不存在。纯读操作——幂等，不产生事件。扫码枪录入单据/盘点前先经本工具换算成 SKU 编码。',
     permission: 'read',
     parameters: {
       type: 'object',
       properties: {
-        barcode: { type: 'string', description: '扫出的商品条码' },
+        barcode: { type: 'string', description: '扫出的商品条码或包装级条码（箱码）' },
       },
       required: ['barcode'],
     },
     handler: (params, ctx) => {
       const ws = resolveWorkspace(ctx.workspaceId);
       ws.sync();
-      const sku = ws.skus.byBarcode(params.barcode.trim());
-      if (!sku) throw new SkuNotFoundError(params.barcode);
-      return { skuId: sku.id, skuCode: sku.skuCode, name: sku.name, barcode: sku.barcode };
+      const trimmed = params.barcode.trim();
+      const sku = ws.skus.byBarcode(trimmed);
+      if (sku) return { skuId: sku.id, skuCode: sku.skuCode, name: sku.name, barcode: sku.barcode };
+      const hit = ws.skus.byPackageBarcode(trimmed);
+      if (hit) {
+        return {
+          skuId: hit.sku.id,
+          skuCode: hit.sku.skuCode,
+          name: hit.sku.name,
+          barcode: hit.sku.barcode,
+          // 扫到箱码：按这个包装单位入行（unit + 对基本单位的换算率），别按基本单位记
+          package: {
+            unit: hit.unit,
+            ratio: hit.sku.packages?.find((p) => p.unit === hit.unit)?.ratio ?? null,
+          },
+        };
+      }
+      throw new SkuNotFoundError(trimmed);
     },
   };
 

@@ -23,6 +23,8 @@ export interface Sku {
   packages?: SkuPackage[] | null;
   /** true = packages 来自所属商品的默认包装（改商品的默认包装会跟着变） */
   packagesInherited?: boolean;
+  /** 包装级条码（箱码）：{"箱":"690..."}——扫这个码 = 识别该 SKU 并按「箱」录入。null / 缺省 = 没设 */
+  packageBarcodes?: Record<string, string> | null;
   /** 档案状态（A2 软停用）：'archived' = 已停用（默认隐藏）；缺省 = 启用 */
   status?: string;
   name: string;
@@ -955,6 +957,8 @@ export const wmsApi = {
     unit?: string;
     /** 包装单位（需同时有 unit 作基本单位） */
     packages?: SkuPackage[];
+    /** 包装级条码/箱码：键 = 包装单位名。全库所有码位互不重码 */
+    packageBarcodes?: Record<string, string>;
     serialTracked?: boolean;
     /** 挂到商品下（多规格）；与 variantAttrs 一起给，skuCode 留空则自动生成 `商品码-取值` */
     productCode?: string;
@@ -968,6 +972,7 @@ export const wmsApi = {
       barcode?: string;
       reorderPoint?: number;
       unit?: string | null;
+      packageBarcodes?: Record<string, string> | null;
     }>('/api/skus', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -982,6 +987,8 @@ export const wmsApi = {
       unit?: string;
       /** 整体替换：不传 = 不改，传 [] = 清空。改比例不影响已开单据 */
       packages?: SkuPackage[];
+      /** 包装级条码/箱码：整体替换；不传 = 不改，传 {} = 清空 */
+      packageBarcodes?: Record<string, string>;
       serialTracked?: boolean;
       /** 换挂到别的商品：目标商品无维度则清空组合，有维度必须同时给新 variantAttrs */
       productCode?: string;

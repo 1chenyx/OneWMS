@@ -533,6 +533,38 @@ describe('SkusPage：动态列（Profile 消费闭环）', () => {
     );
   });
 
+  it('包装条码（箱码）：按生效的包装单位配码，整体随档案下发；空的不发', async () => {
+    updateSkuMock.mockResolvedValue({ skuId: 's-3', skuCode: 'C-3' });
+    skusData = [...skusFixture, colaSku];
+    const user = userEvent.setup();
+    render(wrap(<SkusPage />));
+    await user.click(within(screen.getByText('C-3').closest('tr')!).getByRole('button', { name: /编辑/ }));
+    expect(await screen.findByText('编辑 SKU · C-3')).toBeInTheDocument();
+
+    // colaSku 有 箱 / 包 两级 → 两个码输入框（顺序 = 包装清单序）
+    const codeInputs = screen.getAllByPlaceholderText('扫入或填写，可空');
+    expect(codeInputs).toHaveLength(2);
+    await user.type(codeInputs[0]!, 'BX-1');
+
+    await user.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() =>
+      expect(updateSkuMock).toHaveBeenCalledWith({
+        skuCode: 'C-3',
+        body: {
+          name: '可乐',
+          reorderPoint: 0,
+          unit: '瓶',
+          packages: [
+            { unit: '箱', ratio: 24 },
+            { unit: '包', ratio: 6 },
+          ],
+          packageBarcodes: { 箱: 'BX-1' }, // 包的码空着 → 不发；整体替换语义
+          extData: {},
+        },
+      }),
+    );
+  });
+
   it('挂在商品下的 SKU：默认跟随商品默认（只读展示），不传 unit / packages；单位列标「继承」', async () => {
     updateSkuMock.mockResolvedValue({ skuId: 's-4', skuCode: 'V-1' });
     skusData = [...skusFixture, variantSku];
@@ -551,6 +583,8 @@ describe('SkusPage：动态列（Profile 消费闭环）', () => {
     expect(screen.getByText(/跟随商品默认：瓶（箱=24）/)).toBeInTheDocument();
     expect(screen.queryByLabelText(/^基本单位/)).not.toBeInTheDocument();
     expect(screen.getByRole('switch', { name: '单独设置单位与包装' })).not.toBeChecked();
+    // 箱码是 SKU 自己的（同款不同规格码不同）：跟随态也给继承的包装配码
+    expect(screen.getAllByPlaceholderText('扫入或填写，可空')).toHaveLength(1);
 
     // 原样保存：unit / packages 都不下发（继承语义）；挂靠信息原样重发（v1 语义）
     await user.click(screen.getByRole('button', { name: '保存' }));
@@ -811,6 +845,31 @@ describe('InventoryPage：清单与调整', () => {
     await waitFor(() =>
       expect(adjustMock).toHaveBeenCalledWith({ skuCode: 'A-1', delta: 20, reason: '盘点' }),
     );
+  });
+
+  it('箱码：扫箱码定位到 SKU 并打开调整弹窗，数量变化认「-1箱」折基本单位', async () => {
+    skusData = [...skusFixture, { ...colaSku, packageBarcodes: { 箱: '690BOX' } }];
+    adjustMock.mockResolvedValue({ skuCode: 'C-3', quantity: 0 });
+    const user = userEvent.setup();
+    render(wrap(<InventoryPage />));
+
+    await user.type(screen.getByPlaceholderText(/扫码枪输入/), '690BOX{enter}');
+    expect(await screen.findByText('调整库存：C-3 · 可乐')).toBeInTheDocument();
+    // 箱码命中有提示（只定位，不自动带出变化量——入库/出库方向由人定）
+    expect(await screen.findByText(/识别到箱码：C-3/)).toBeInTheDocument();
+    expect(screen.getByText(/可按包装写：瓶（箱=24、包=6）/)).toBeInTheDocument();
+
+    // 单位认不出 → 拦下不发请求
+    await user.type(screen.getByLabelText('数量变化'), '-1袋');
+    await user.click(screen.getByRole('button', { name: 'OK' }));
+    expect(await screen.findByText(/认不出/)).toBeInTheDocument();
+    expect(adjustMock).not.toHaveBeenCalled();
+
+    const delta = screen.getByLabelText('数量变化');
+    await user.clear(delta);
+    await user.type(delta, '-1箱');
+    await user.click(screen.getByRole('button', { name: 'OK' }));
+    await waitFor(() => expect(adjustMock).toHaveBeenCalledWith({ skuCode: 'C-3', delta: -24, reason: undefined }));
   });
 
   it('预占：模块开启时库存表显示占用数量', () => {

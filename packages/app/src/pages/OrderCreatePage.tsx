@@ -18,6 +18,7 @@ import PageHeader from '../components/PageHeader';
 import { useDraftNumber } from '../components/use-seeded-code';
 import ScanInput from '../components/ScanInput';
 import { fmtQty } from '../lib/format';
+import { findScanTarget, parseQtyText } from '../lib/scan';
 import { monoCell, numCell } from '../components/table-style';
 import { readAllocation } from './use-outbound-rules';
 
@@ -91,20 +92,6 @@ function recallUnit(direction: string, skuCode: string, sku: Sku | undefined): s
   return sku.packages?.some((p) => p.unit === remembered) ? remembered : '';
 }
 
-/** 数量框文本 → { 数量, 录入单位 }：认「2」「2.5」「2箱」这类写法（单位须是该 SKU 定义的） */
-function parseQtyText(raw: string, sku: Sku | undefined): { quantity: number; unit?: string } | null {
-  const m = raw.match(/^\s*(\d+(?:\.\d+)?)\s*(.*?)\s*$/);
-  if (!m) return null;
-  const quantity = Number(m[1]);
-  if (!Number.isFinite(quantity)) return null;
-  const suffix = m[2] ?? '';
-  if (!suffix) return { quantity };
-  if (!sku) return null;
-  if (suffix === sku.unit) return { quantity, unit: '' };
-  if (sku.packages?.some((p) => p.unit === suffix)) return { quantity, unit: suffix };
-  return null; // 单位认不出：只当文本，不改数量
-}
-
 function splitSerials(text: string): string[] {
   return text
     .split(/[\s,，]+/)
@@ -117,7 +104,9 @@ function withScan(
   skuCode: string,
   defaultUnit = '',
 ): { lines: LineDraft[]; key: string } {
-  const found = lines.findIndex((line) => line.skuCode === skuCode);
+  // 同货同录入单位才并一行：扫箱码累计箱数，扫瓶码（基本码）另起按基本单位的行——
+  // 混着算会把一瓶算成一箱
+  const found = lines.findIndex((line) => line.skuCode === skuCode && line.unit === defaultUnit);
   if (found >= 0) {
     const key = lines[found]!.key;
     return {
@@ -197,22 +186,25 @@ export default function OrderCreatePage({
   const focused = lines.find((line) => line.key === focusKey && line.skuCode) ?? kept[0] ?? null;
 
   const handleScan = (code: string) => {
-    const sku = skuRows.find((item) => item.barcode === code) ?? skuRows.find((item) => item.skuCode === code);
-    if (!sku) {
-      const archived = (skus ?? []).find((item) => item.barcode === code || item.skuCode === code);
+    const target = findScanTarget(skuRows, code);
+    if (!target) {
+      const archived = findScanTarget((skus ?? []) as Sku[], code);
       message.warning(archived ? `${code} 已停用，不能开进单据` : `没有条码或编码为 ${code} 的商品`);
       return;
     }
+    const { sku } = target;
+    // 扫箱码 = 用户手里是整箱 → 直接按该包装入行；扫基本码 / 编码 = 单位由上次习惯决定
+    const defaultUnit = target.unit !== '' ? target.unit : recallUnit(direction, sku.skuCode, sku);
     setLines((prev) => {
-      // 新扫入的行带上这个货上次用的录入单位（记过的）；已在本单的行只加数量
-      const next = withScan(prev, sku.skuCode, recallUnit(direction, sku.skuCode, sku));
+      // 新扫入的行带上这次扫出（或上次用过）的录入单位；已在本单且同单位的行只加数量
+      const next = withScan(prev, sku.skuCode, defaultUnit);
       setFocusKey(next.key);
       // 数量变了（+1 / 新行）：数量框文本跟着刷新成「数量+单位」
       const line = next.lines.find((l) => l.key === next.key);
       if (line) setQtyTexts((texts) => ({ ...texts, [line.key]: `${line.quantity}${line.unit}` }));
       return next.lines;
     });
-    message.success(`已记入 ${sku.skuCode} · ${skuLabel(sku)}`);
+    message.success(`已记入 ${sku.skuCode} · ${skuLabel(sku)}${defaultUnit ? `（按${defaultUnit}）` : ''}`);
   };
 
   const save = async () => {
@@ -863,7 +855,9 @@ function collectProblems(input: {
       problems.push(`第 ${n} 行效期请用 YYYY-MM-DD`);
     }
     const batchKey = line.batchNo.trim() || 'DEFAULT';
-    const key = `${line.skuCode}@${line.locationCode || 'DEFAULT'}@${batchKey}`;
+    // 录入单位也进键：同一货「2 箱 + 6 瓶」是两行合法明细（混算会错账），只有
+    // 单位也相同的重复行才提示合并
+    const key = `${line.skuCode}@${line.locationCode || 'DEFAULT'}@${batchKey}@${line.unit}`;
     if (seen.has(key)) problems.push(`第 ${n} 行与前面的商品、库位、批次重复，请合并数量`);
     seen.add(key);
   });

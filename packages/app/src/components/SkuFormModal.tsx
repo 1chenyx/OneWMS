@@ -52,6 +52,9 @@ export default function SkuFormModal({
   const codeValue = Form.useWatch('skuCode', form) as string | undefined;
   // 基本单位实时值：包装换算的分母，提示文案跟着变
   const unitValue = (Form.useWatch('unit', form) as string | undefined)?.trim();
+  // 阶梯实时值：useWatch 首帧是 undefined（订阅在后），编辑态先拿回填值兜底，避免码输入框晚一拍出现
+  const watchedSteps = Form.useWatch('packSteps') as { unit?: string }[] | undefined | null;
+  const packSteps = watchedSteps ?? (editing ? packagesToLadder(sku.packages) : undefined);
   const specDims = (products.data ?? []).find((p) => p.productCode === productCode)?.specDims ?? [];
   // 单位/包装继承：挂了商品的 SKU 默认跟随商品默认值，「单独设置」开关才露出编辑
   const [ownUnits, setOwnUnits] = useState(false);
@@ -67,6 +70,15 @@ export default function SkuFormModal({
       ? { unit: sku!.unit, packages: sku!.packages ?? null }
       : null;
   }, [products.data, editing, sku, productCode]);
+  // 包装条码（箱码）挂在 SKU 上，与「跟随/单独设置」无关：跟随态也能给继承的包装配码。
+  // 可配码的包装单位 = 单独设置的阶梯实时值，或跟随态的生效包装（编辑取解析值、新建取商品默认）
+  const barcodeUnits = (!inheritable || ownUnits
+    ? (packSteps ?? []).map((s) => (s?.unit ?? '').toString().trim()).filter(Boolean)
+    : (editing
+        ? (sku.packages ?? [])
+        : (attachedDefaults?.packages ?? [])
+      ).map((p) => p.unit)
+  ).filter((u, i, arr) => arr.indexOf(u) === i);
 
   // 扩展字段元数据（visible = false 的不出现：列与输入项同源）
   const extensions = useMemo(
@@ -117,6 +129,7 @@ export default function SkuFormModal({
         : {}),
       ...(sku.productCode ? { productCode: sku.productCode } : {}),
       ...(sku.variantAttrs ? { variantAttrs: { ...sku.variantAttrs } } : {}),
+      ...(sku.packageBarcodes ? { packageBarcodes: { ...sku.packageBarcodes } } : {}),
       ...(serialOn ? { serialTracked: sku.serialTracked === true } : {}),
     };
     for (const ext of extensions) {
@@ -184,6 +197,15 @@ export default function SkuFormModal({
           : {};
     const reorderPoint =
       typeof values.reorderPoint === 'number' && values.reorderPoint >= 0 ? values.reorderPoint : 0;
+    // 包装条码（箱码）：只收非空值；只认当前界面上还存在的包装单位（阶梯里删掉的行，
+    // 留在表单值里的孤儿键一并丢弃——服务端也会拒不对齐的键）
+    const barcodeUnitsSet = new Set(barcodeUnits);
+    const packageBarcodes: Record<string, string> = {};
+    for (const [unit, value] of Object.entries((values.packageBarcodes ?? {}) as Record<string, unknown>)) {
+      const code = typeof value === 'string' ? value.trim() : '';
+      if (!code || !barcodeUnitsSet.has(unit)) continue;
+      packageBarcodes[unit] = code;
+    }
     // 挂商品：按维度顺序重建组合（无维度商品不带 variantAttrs，带了服务端会拒）
     const picked = values.productCode as string | undefined;
     const attachment = picked
@@ -208,6 +230,10 @@ export default function SkuFormModal({
             ...(barcode ? { barcode } : {}),
             reorderPoint,
             ...unitPayload,
+            // 箱码是 SKU 自己的（同款不同规格码不同），跟继承无关：整体替换，空对象 = 清空
+            ...(Object.keys((sku?.packageBarcodes ?? {})).length > 0 || Object.keys(packageBarcodes).length > 0
+              ? { packageBarcodes }
+              : {}),
             ...(serialOn ? { serialTracked: values.serialTracked === true } : {}),
             ...attachment,
             extData,
@@ -225,6 +251,7 @@ export default function SkuFormModal({
           reorderPoint: reorderPoint > 0 ? reorderPoint : undefined,
           ...(ownCreate && unit ? { unit } : {}),
           ...(ownCreate && packages.length > 0 ? { packages } : {}),
+          ...(Object.keys(packageBarcodes).length > 0 ? { packageBarcodes } : {}),
           ...(serialOn && values.serialTracked === true ? { serialTracked: true } : {}),
           ...attachment,
           extData: Object.keys(extData).length ? extData : undefined,
@@ -338,6 +365,24 @@ export default function SkuFormModal({
               <PackageLadder name="packSteps" baseUnit={unitValue ?? ''} />
             </Form.Item>
           </>
+        ) : null}
+        {barcodeUnits.length > 0 ? (
+          <Form.Item
+            label="包装条码 / 箱码（可选：开单时扫这个码，直接按对应包装录入）"
+            extra="每个包装单位一码（同款不同规格的箱码各不相同，所以设在 SKU 而不是商品上）；全库互不重码。"
+            style={{ marginBottom: 16 }}
+          >
+            <Space direction="vertical" size={4} style={{ display: 'flex' }}>
+              {barcodeUnits.map((unit) => (
+                <Space key={unit} size={8} align="baseline">
+                  <Typography.Text style={{ minWidth: 56 }}>{unit}码</Typography.Text>
+                  <Form.Item name={['packageBarcodes', unit]} noStyle>
+                    <Input placeholder="扫入或填写，可空" style={{ width: 280 }} />
+                  </Form.Item>
+                </Space>
+              ))}
+            </Space>
+          </Form.Item>
         ) : null}
         <Form.Item
           name="barcode"

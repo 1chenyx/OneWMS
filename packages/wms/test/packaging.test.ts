@@ -350,3 +350,138 @@ describe('商品级默认单位与包装：SKU 继承', () => {
     expect(sku.packages).toEqual([{ unit: '盒', ratio: 10 }]);
   });
 });
+
+describe('包装级条码（箱码）', () => {
+  /** 「瓶 + 箱=24 + 箱码 BX-1」的独立 SKU */
+  async function seedBoxSku(): Promise<void> {
+    await ws.tools.invoke('wms.sku.create', {
+      skuCode: 'COLA',
+      name: '可乐',
+      unit: '瓶',
+      packages: [{ unit: '箱', ratio: 24 }],
+      packageBarcodes: { 箱: 'BX-1' },
+    });
+  }
+
+  it('create 落账 → 投影可见；resolve 箱码返回 SKU + package（unit/ratio），基本条码不带 package', async () => {
+    await seedBoxSku();
+    expect(ws.skus.byCode('COLA')!.packageBarcodes).toEqual({ 箱: 'BX-1' });
+
+    const hit = (await ws.tools.invoke('wms.sku.resolve', { barcode: 'BX-1' })) as {
+      skuCode: string;
+      package: { unit: string; ratio: number };
+    };
+    expect(hit.skuCode).toBe('COLA');
+    expect(hit.package).toEqual({ unit: '箱', ratio: 24 });
+
+    await ws.tools.invoke('wms.sku.update', { skuCode: 'COLA', barcode: 'BC-1' });
+    const base = (await ws.tools.invoke('wms.sku.resolve', { barcode: 'BC-1' })) as {
+      skuCode: string;
+      package?: unknown;
+    };
+    expect(base.skuCode).toBe('COLA');
+    expect(base.package).toBeUndefined();
+  });
+
+  it('码位全库唯一：跨 SKU 箱码 / 箱码撞他 SKU 基本码 / 基本码撞他 SKU 箱码 / 撞自己另一个码位', async () => {
+    await seedBoxSku();
+    await ws.tools.invoke('wms.sku.update', { skuCode: 'COLA', barcode: 'BC-1' });
+
+    // 别的 SKU 用同一个箱码
+    await expect(
+      ws.tools.invoke('wms.sku.create', {
+        skuCode: 'X-1',
+        name: 'x',
+        unit: '瓶',
+        packages: [{ unit: '箱', ratio: 6 }],
+        packageBarcodes: { 箱: 'BX-1' },
+      }),
+    ).rejects.toThrow(/BX-1.*箱码/);
+    // 新箱码撞 COLA 的基本条码
+    await expect(
+      ws.tools.invoke('wms.sku.create', {
+        skuCode: 'X-2',
+        name: 'x',
+        unit: '瓶',
+        packages: [{ unit: '箱', ratio: 6 }],
+        packageBarcodes: { 箱: 'BC-1' },
+      }),
+    ).rejects.toThrow(/BC-1 已被 SKU COLA/);
+    // 新基本条码撞 COLA 的箱码
+    await expect(ws.tools.invoke('wms.sku.create', { skuCode: 'X-3', name: 'x', barcode: 'BX-1' })).rejects.toThrow(
+      /BX-1.*COLA的箱码/,
+    );
+    // 自己的基本条码撞自己的箱码（同 SKU 内也没有唯一解）
+    await expect(ws.tools.invoke('wms.sku.update', { skuCode: 'COLA', barcode: 'BX-1' })).rejects.toThrow(
+      /本SKU的箱码/,
+    );
+  });
+
+  it('键没对齐包装单位 / 码空白 / 一条提交里两个包装同码 → 拒绝', async () => {
+    await seedBoxSku();
+    await expect(ws.tools.invoke('wms.sku.update', { skuCode: 'COLA', packageBarcodes: { 案: 'BX-9' } })).rejects.toThrow(
+      SkuPackagesInvalidError,
+    );
+    await expect(ws.tools.invoke('wms.sku.update', { skuCode: 'COLA', packageBarcodes: { 箱: '  ' } })).rejects.toThrow(
+      /空白/,
+    );
+    await ws.tools.invoke('wms.sku.update', {
+      skuCode: 'COLA',
+      packages: [
+        { unit: '箱', ratio: 24 },
+        { unit: '包', ratio: 6 },
+      ],
+    });
+    await expect(
+      ws.tools.invoke('wms.sku.update', { skuCode: 'COLA', packageBarcodes: { 箱: 'BX-2', 包: 'BX-2' } }),
+    ).rejects.toThrow(/两个包装/);
+  });
+
+  it('键对齐商品的继承包装也可用；update 整体替换 / {} 清空 / 原码幂等重报', async () => {
+    await ws.tools.invoke('wms.product.create', {
+      productCode: 'P',
+      name: 'p',
+      unit: '瓶',
+      packages: [{ unit: '箱', ratio: 12 }],
+    });
+    const created = (await ws.tools.invoke('wms.sku.create', {
+      name: 'p',
+      productCode: 'P',
+      packageBarcodes: { 箱: 'PB-1' },
+    })) as { skuCode: string };
+    const sku = ws.skus.byCode(created.skuCode)!;
+    expect(sku.packages).toEqual([{ unit: '箱', ratio: 12 }]);
+    expect(sku.packageBarcodes).toEqual({ 箱: 'PB-1' });
+
+    // 替换
+    await ws.tools.invoke('wms.sku.update', { skuCode: created.skuCode, packageBarcodes: { 箱: 'PB-2' } });
+    expect(ws.skus.byCode(created.skuCode)!.packageBarcodes).toEqual({ 箱: 'PB-2' });
+    // 幂等重报（同码原样再传一遍）
+    await ws.tools.invoke('wms.sku.update', { skuCode: created.skuCode, packageBarcodes: { 箱: 'PB-2' } });
+    expect(ws.skus.byCode(created.skuCode)!.packageBarcodes).toEqual({ 箱: 'PB-2' });
+    // 清空
+    await ws.tools.invoke('wms.sku.update', { skuCode: created.skuCode, packageBarcodes: {} });
+    expect(ws.skus.byCode(created.skuCode)!.packageBarcodes).toBeNull();
+  });
+
+  it('商品删掉默认包装后，悬挂的旧箱码不再识读（不按已废弃的换算入账）', async () => {
+    await ws.tools.invoke('wms.product.create', {
+      productCode: 'P',
+      name: 'p',
+      unit: '瓶',
+      packages: [{ unit: '箱', ratio: 12 }],
+    });
+    const created = (await ws.tools.invoke('wms.sku.create', {
+      name: 'p',
+      productCode: 'P',
+      packageBarcodes: { 箱: 'PB-1' },
+    })) as { skuCode: string };
+    expect(((await ws.tools.invoke('wms.sku.resolve', { barcode: 'PB-1' })) as { skuCode: string }).skuCode).toBe(
+      created.skuCode,
+    );
+
+    await ws.tools.invoke('wms.product.update', { productCode: 'P', packages: [] });
+    expect(ws.skus.byCode(created.skuCode)!.packages).toBeNull();
+    await expect(ws.tools.invoke('wms.sku.resolve', { barcode: 'PB-1' })).rejects.toThrow(/PB-1/);
+  });
+});

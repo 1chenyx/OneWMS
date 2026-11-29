@@ -38,6 +38,8 @@ export const SKU_RECORD: ManifestRecord = {
     { key: 'variantAttrs', label: '规格', description: '各维度的取值组合，如 颜色=红、尺码=S。挂在多规格商品下才有' },
     { key: 'barcode', label: '条码', description: '扫码用，同库唯一。可以不填' },
     { key: 'unit', label: '单位', description: '数量单位，如件、箱、kg。没填则不显示' },
+    { key: 'packages', label: '包装单位', description: '如 箱=24、包=6，开单可直接按箱或包录，系统折成基本单位。挂了商品且没单独设置就沿用商品默认' },
+    { key: 'packageBarcodes', label: '包装条码', description: '箱码/包码：扫到即识别该商品并按对应包装录入。挂在 SKU 上（同款不同规格箱码不同），全库互不重码' },
     { key: 'reorderPoint', label: '安全库存', description: '大于 0 且可用量低于它时算低库存。0 表示不预警' },
     { key: 'status', label: '状态', description: '启用或停用。停用后默认清单里不出现' },
   ],
