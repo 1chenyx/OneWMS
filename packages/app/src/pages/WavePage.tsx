@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { PrinterOutlined } from '@ant-design/icons';
 import { Alert, App as AntApp, Button, Card, Table, Tag, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { useCancelWave, useCreateWave, useOrders, usePickWave, useProfileSnapshot, useWave, useWaves } from '../api/hooks';
 import { ApiError } from '../api/client';
-import type { Order, WaveSummary, WaveWalkLine } from '../api/client';
+import type { Order, WaveDetail, WaveSummary, WaveWalkLine } from '../api/client';
+import { DocumentPrintHost, WavePrintSheet, wavePrintTitle } from '../components/print-sheets';
 import PageHeader from '../components/PageHeader';
 import { monoCell, useClientPagination } from '../components/table-style';
 import { useAppNav } from '../app-nav';
@@ -56,6 +58,7 @@ export default function WavePage() {
   const cancel = useCancelWave();
   const [checked, setChecked] = useState<string[]>([]);
   const [selectedWave, setSelectedWave] = useState<string | null>(null);
+  const [printDoc, setPrintDoc] = useState<WaveDetail | null>(null);
   const detail = useWave(selectedWave);
   const appliedHint = useRef(false);
 
@@ -250,6 +253,9 @@ export default function WavePage() {
           extra={
             current ? (
               <span>
+                <Button size="small" icon={<PrinterOutlined aria-hidden />} style={{ marginRight: 8 }} onClick={() => setPrintDoc(current)}>
+                  打印预览
+                </Button>
                 {current.pickingNo ? (
                   <Button size="small" style={{ marginRight: 8 }} onClick={() => navigate('pickings', { pickingNo: current.pickingNo! })}>
                     打开拣货单
@@ -301,6 +307,14 @@ export default function WavePage() {
           ) : null}
         </Card>
       ) : null}
+      <DocumentPrintHost
+        rootId="wave-print-area"
+        kind="wave"
+        preview={printDoc}
+        onClose={() => setPrintDoc(null)}
+        title={wavePrintTitle}
+        renderDoc={(wave) => <WavePrintSheet wave={wave} />}
+      />
     </div>
   );
 }

@@ -23,7 +23,7 @@ import PageHeader from '../components/PageHeader';
 import { useDraftNumber } from '../components/use-seeded-code';
 import { PrintPreviewModal, PrintRoot, PrintSelectionBar, PrintStyle, usePrintSession } from '../components/print-preview';
 import { PickingPrintSheet, pickingPrintTitle } from '../components/print-sheets';
-import { readTemplate } from '../lib/print-template';
+import { printPage, readTemplate } from '../lib/print-template';
 import { useClientPagination, monoCell } from '../components/table-style';
 import { useAppNav } from '../app-nav';
 
@@ -282,7 +282,7 @@ export default function PickingsPage() {
       />
       <PrintStyle
         rootId="picking-print-area"
-        paper={readTemplate(snapshot.data?.modules['core.wms']?.settings, 'picking').paper}
+        paper={printPage(readTemplate(snapshot.data?.modules['core.wms']?.settings, 'picking'))}
       />
     </div>
   );

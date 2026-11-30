@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
+import { DeleteOutlined, PlusOutlined, PrinterOutlined } from '@ant-design/icons';
 import {
   App as AntApp,
   Button,
@@ -28,7 +28,8 @@ import {
   useSkus,
 } from '../api/hooks';
 import { ApiError, skuLabel } from '../api/client';
-import type { Scrap, ScrapDetailLine, InventoryBucketRow } from '../api/client';
+import type { Scrap, ScrapDetail, ScrapDetailLine, InventoryBucketRow } from '../api/client';
+import { DocumentPrintHost, ScrapPrintSheet, scrapPrintTitle } from '../components/print-sheets';
 import { filledCode, useSeededField } from '../components/use-seeded-code';
 import PageHeader from '../components/PageHeader';
 import { useClientPagination, monoCell, numCell } from '../components/table-style';
@@ -53,6 +54,7 @@ export default function ScrapsPage() {
   const cancel = useCancelScrap();
   const [createOpen, setCreateOpen] = useState(false);
   const [detailNo, setDetailNo] = useState<string | null>(null);
+  const [printDoc, setPrintDoc] = useState<ScrapDetail | null>(null);
 
   const run = async (action: () => Promise<string>) => {
     try {
@@ -161,7 +163,22 @@ export default function ScrapsPage() {
           locale={{ emptyText: '还没有报损单' }}
         />
         <CreateScrapModal open={createOpen} onClose={() => setCreateOpen(false)} />
-        <ScrapDetailDrawer no={detailNo} onClose={() => setDetailNo(null)} />
+        <ScrapDetailDrawer
+          no={detailNo}
+          onClose={() => {
+            setDetailNo(null);
+            setPrintDoc(null);
+          }}
+          onPreview={setPrintDoc}
+        />
+        <DocumentPrintHost
+          rootId="scrap-print-area"
+          kind="scrap"
+          preview={printDoc}
+          onClose={() => setPrintDoc(null)}
+          title={scrapPrintTitle}
+          renderDoc={(doc) => <ScrapPrintSheet doc={doc} />}
+        />
       </Card>
     </div>
   );
@@ -370,7 +387,15 @@ function CreateScrapModal({ open, onClose }: { open: boolean; onClose: () => voi
 }
 
 /** 报损明细：逐行 SKU × 库位 × 批次的数量 */
-function ScrapDetailDrawer({ no, onClose }: { no: string | null; onClose: () => void }) {
+function ScrapDetailDrawer({
+  no,
+  onClose,
+  onPreview,
+}: {
+  no: string | null;
+  onClose: () => void;
+  onPreview: (doc: ScrapDetail) => void;
+}) {
   const detail = useScrapDetail(no);
   const d = detail.data;
   const columns: ColumnsType<ScrapDetailLine> = [
@@ -388,7 +413,19 @@ function ScrapDetailDrawer({ no, onClose }: { no: string | null; onClose: () => 
     },
   ];
   return (
-    <Drawer title={no ? `报损明细：${no}` : '报损明细'} open={no !== null} onClose={onClose} width={680}>
+    <Drawer
+      title={no ? `报损明细：${no}` : '报损明细'}
+      open={no !== null}
+      onClose={onClose}
+      width={680}
+      extra={
+        d ? (
+          <Button icon={<PrinterOutlined aria-hidden />} onClick={() => onPreview(d)}>
+            打印预览
+          </Button>
+        ) : null
+      }
+    >
       {d ? (
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
           <Space size="large" wrap>

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { PlusOutlined } from '@ant-design/icons';
+import { PlusOutlined, PrinterOutlined } from '@ant-design/icons';
 import {
   App as AntApp,
   Button,
@@ -29,7 +29,8 @@ import {
 } from '../api/hooks';
 import { ApiError } from '../api/client';
 import { filledCode, useSeededField } from '../components/use-seeded-code';
-import type { Stocktake, StocktakeLine } from '../api/client';
+import type { Stocktake, StocktakeDetail, StocktakeLine } from '../api/client';
+import { DocumentPrintHost, StocktakePrintSheet, stocktakePrintTitle } from '../components/print-sheets';
 import ScanInput from '../components/ScanInput';
 import PageHeader from '../components/PageHeader';
 import { useClientPagination, monoCell, numCell } from '../components/table-style';
@@ -57,6 +58,7 @@ export default function StocktakePage() {
   const cancel = useCancelStocktake();
   const [createOpen, setCreateOpen] = useState(false);
   const [detailNo, setDetailNo] = useState<string | null>(null);
+  const [printDoc, setPrintDoc] = useState<StocktakeDetail | null>(null);
 
   const doClose = async (no: string) => {
     try {
@@ -181,7 +183,22 @@ export default function StocktakePage() {
           locale={{ emptyText: '还没有盘点单' }}
         />
         <CreateStocktakeModal open={createOpen} onClose={() => setCreateOpen(false)} />
-        <StocktakeDetailModal no={detailNo} onClose={() => setDetailNo(null)} />
+        <StocktakeDetailModal
+          no={detailNo}
+          onClose={() => {
+            setDetailNo(null);
+            setPrintDoc(null);
+          }}
+          onPreview={setPrintDoc}
+        />
+        <DocumentPrintHost
+          rootId="stocktake-print-area"
+          kind="stocktake"
+          preview={printDoc}
+          onClose={() => setPrintDoc(null)}
+          title={stocktakePrintTitle}
+          renderDoc={(doc) => <StocktakePrintSheet doc={doc} />}
+        />
       </Card>
     </div>
   );
@@ -279,7 +296,15 @@ function CreateStocktakeModal({ open, onClose }: { open: boolean; onClose: () =>
  * 扫码定位（M18）：扫条码 / 编码 / 箱码把明细过滤到该 SKU 的行——同 SKU 多桶
  * （多库位/批次）全部列出供逐桶录数；Tag 可点 × 清除恢复全表。
  */
-function StocktakeDetailModal({ no, onClose }: { no: string | null; onClose: () => void }) {
+function StocktakeDetailModal({
+  no,
+  onClose,
+  onPreview,
+}: {
+  no: string | null;
+  onClose: () => void;
+  onPreview: (doc: StocktakeDetail) => void;
+}) {
   const pagination = useClientPagination();
   const { message } = AntApp.useApp();
   const detail = useStocktakeDetail(no);
@@ -318,10 +343,20 @@ function StocktakeDetailModal({ no, onClose }: { no: string | null; onClose: () 
 
   const skuOf = (l: StocktakeLine) => skus?.find((s) => s.skuCode === l.skuCode);
 
+  /** 「5箱」折成基本单位；「120」「120瓶」原样。单位认不出时调用方不写草稿。 */
+  const baseQty = (parsed: { quantity: number; unit?: string }, sku: ReturnType<typeof skuOf>): number => {
+    if (!parsed.unit) return parsed.quantity;
+    const ratio = sku?.packages?.find((p) => p.unit === parsed.unit)?.ratio;
+    return ratio ? Number((parsed.quantity * ratio).toFixed(3)) : parsed.quantity;
+  };
+
   /** 这一行的实盘数（基本单位）：录入中以文本层为准（认不出 = null），否则取草稿 / 已盘值 */
   const countedOf = (l: StocktakeLine): number | null => {
     const typed = texts[lineKey(l)];
-    if (typed !== undefined) return parseQtyText(typed, skuOf(l))?.quantity ?? null;
+    if (typed !== undefined) {
+      const parsed = parseQtyText(typed, skuOf(l));
+      return parsed ? baseQty(parsed, skuOf(l)) : null;
+    }
     return drafts[lineKey(l)] ?? l.countedQty ?? null;
   };
 
@@ -407,7 +442,7 @@ function StocktakeDetailModal({ no, onClose }: { no: string | null; onClose: () 
               setTexts((t) => ({ ...t, [key]: raw }));
               // 认得出（「120」「5箱」）才更新草稿；认不出的留在文本层，失焦/回车时整条作废
               const parsed = parseQtyText(raw, skuOf(l));
-              if (parsed) setDrafts((d) => ({ ...d, [key]: parsed.quantity }));
+              if (parsed) setDrafts((d) => ({ ...d, [key]: baseQty(parsed, skuOf(l)) }));
             }}
             onBlur={() => commit(l)}
             onPressEnter={() => commit(l)}
@@ -463,6 +498,11 @@ function StocktakeDetailModal({ no, onClose }: { no: string | null; onClose: () 
                 关单
               </Button>
             </Popconfirm>
+          ) : null}
+          {d ? (
+            <Button icon={<PrinterOutlined aria-hidden />} onClick={() => onPreview(d)}>
+              打印预览
+            </Button>
           ) : null}
           <Button onClick={onClose}>关闭</Button>
         </Space>

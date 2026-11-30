@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { App as AntApp, ConfigProvider } from 'antd';
@@ -90,6 +90,7 @@ describe('StocktakePage：明细的箱码定位与按箱录入', () => {
   beforeEach(() => {
     countMock.mockReset();
     countMock.mockResolvedValue(detail);
+    cleanup();
     document.body.innerHTML = '';
   });
 

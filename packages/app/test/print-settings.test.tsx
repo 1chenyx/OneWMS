@@ -77,7 +77,7 @@ describe('打印设置', () => {
     expect(within(preview).queryByRole('columnheader', { name: '效期' })).not.toBeInTheDocument();
     expect(within(preview).getByRole('columnheader', { name: '批次' })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('checkbox', { name: '显示批次' }));
+    await user.click(screen.getByRole('button', { name: '去掉批次' }));
     expect(within(preview).queryByRole('columnheader', { name: '批次' })).not.toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '加文字字段' }));
@@ -92,9 +92,8 @@ describe('打印设置', () => {
     await user.click(screen.getByRole('combobox', { name: '纸张' }));
     await user.click(await screen.findByText('40 × 25 mm'));
 
-    const preview = screen.getByTestId('print-layout-preview');
-    expect((preview.querySelector('.label-cell') as HTMLElement).style.width).toBe('40mm');
-    expect((preview.querySelector('.label-cell') as HTMLElement).style.height).toBe('25mm');
+    expect(screen.getByRole('spinbutton', { name: '纸张宽度' })).toHaveValue('40');
+    expect(screen.getByRole('spinbutton', { name: '纸张高度' })).toHaveValue('25');
 
     await user.click(screen.getByRole('button', { name: '保存' }));
     await waitFor(() => expect(harness.proposeMock).toHaveBeenCalledTimes(1));

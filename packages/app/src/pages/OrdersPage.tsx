@@ -14,7 +14,7 @@ import PageHeader from '../components/PageHeader';
 import { OrderSheetPort } from '../components/sheet-specs';
 import { PrintRoot, PrintSelectionBar, PrintStyle, usePrintSession } from '../components/print-preview';
 import { OrderPrintSheet } from '../components/print-sheets';
-import { readTemplate } from '../lib/print-template';
+import { orderPrintKind, printPage, readTemplate } from '../lib/print-template';
 import { serverPagination, monoCell } from '../components/table-style';
 import { fmtMoney, fmtQty, orderAmount } from '../lib/format';
 import { useAppNav } from '../app-nav';
@@ -576,7 +576,10 @@ export default function OrdersPage({ direction }: { direction: 'in' | 'out' }) {
       />
       <PrintStyle
         rootId="order-print-area"
-        paper={readTemplate(snapshot.data?.modules['core.wms']?.settings, direction === 'in' ? 'order.in' : 'order.out').paper}
+        paper={printPage(readTemplate(
+          snapshot.data?.modules['core.wms']?.settings,
+          session.printDocs[0] ? orderPrintKind(session.printDocs[0]) : direction === 'in' ? 'order.in' : 'order.out',
+        ))}
       />
     </div>
   );

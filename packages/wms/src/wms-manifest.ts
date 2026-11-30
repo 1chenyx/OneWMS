@@ -166,7 +166,7 @@ export function wmsManifest(toolDefs: ToolDefinition[]): ModuleManifest {
           printTemplates: {
             type: 'object',
             description:
-              '打印版式。键是种类：order.in 入库单、order.out 出库单、picking 拣货单、label.sku 商品标签、label.location 库位标签、label.lpn 托盘标签。每种含 paper（widthMm、heightMm、marginMm）、columns（标签每行几张）、blocks（按顺序排的文字、条码、明细表、空白）。没写的种类用内置版式。这一项在系统的打印设置里改，确认后新的打印才换版式。提交时替换整份 printTemplates。',
+              '打印版式。键是种类：order.in 入库单、order.asn 到货预报、order.return.in 客退单、order.out 出库单、order.return.out 退供单、picking 拣货单、wave 波次、stocktake 盘点单、transfer 调拨单、scrap 报损单、label.sku 商品标签、label.location 库位标签、label.lpn 托盘标签。每种含 paper（widthMm、heightMm、marginMm）、columns（标签每行几张）、items（纸上的文字、条码、明细表、横线，用毫米坐标 x、y、w、h）。文字的 text 里用 {字段} 占位。没写的种类用内置版式。旧的 blocks 列表仍能读。到货预报只在单据还是已预报时用；客退、退供看原单。这一项在系统的打印设置里改，确认后新的打印才换版式。提交时替换整份 printTemplates。',
             default: {},
           },
         },

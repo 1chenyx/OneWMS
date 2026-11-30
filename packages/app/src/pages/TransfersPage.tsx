@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { DeleteOutlined, PlusOutlined } from '@ant-design/icons';
+import { DeleteOutlined, PlusOutlined, PrinterOutlined } from '@ant-design/icons';
 import {
   App as AntApp,
   Button,
@@ -29,7 +29,8 @@ import {
   useTransfers,
 } from '../api/hooks';
 import { ApiError, skuLabel } from '../api/client';
-import type { Transfer, TransferDetailLine, InventoryBucketRow } from '../api/client';
+import type { Transfer, TransferDetail, TransferDetailLine, InventoryBucketRow } from '../api/client';
+import { DocumentPrintHost, TransferPrintSheet, transferPrintTitle } from '../components/print-sheets';
 import { filledCode, useSeededField } from '../components/use-seeded-code';
 import PageHeader from '../components/PageHeader';
 import { useClientPagination, monoCell, numCell } from '../components/table-style';
@@ -57,6 +58,7 @@ export default function TransfersPage() {
   const cancel = useCancelTransfer();
   const [createOpen, setCreateOpen] = useState(false);
   const [detailNo, setDetailNo] = useState<string | null>(null);
+  const [printDoc, setPrintDoc] = useState<TransferDetail | null>(null);
 
   const run = async (action: () => Promise<string>) => {
     try {
@@ -194,7 +196,22 @@ export default function TransfersPage() {
           locale={{ emptyText: '还没有调拨单' }}
         />
         <CreateTransferModal open={createOpen} onClose={() => setCreateOpen(false)} />
-        <TransferDetailDrawer no={detailNo} onClose={() => setDetailNo(null)} />
+        <TransferDetailDrawer
+          no={detailNo}
+          onClose={() => {
+            setDetailNo(null);
+            setPrintDoc(null);
+          }}
+          onPreview={setPrintDoc}
+        />
+        <DocumentPrintHost
+          rootId="transfer-print-area"
+          kind="transfer"
+          preview={printDoc}
+          onClose={() => setPrintDoc(null)}
+          title={transferPrintTitle}
+          renderDoc={(doc) => <TransferPrintSheet doc={doc} />}
+        />
       </Card>
     </div>
   );
@@ -414,7 +431,15 @@ function CreateTransferModal({ open, onClose }: { open: boolean; onClose: () => 
 }
 
 /** 调拨明细：逐行 SKU × 源库位 → 目标库位 × 批次的数量 */
-function TransferDetailDrawer({ no, onClose }: { no: string | null; onClose: () => void }) {
+function TransferDetailDrawer({
+  no,
+  onClose,
+  onPreview,
+}: {
+  no: string | null;
+  onClose: () => void;
+  onPreview: (doc: TransferDetail) => void;
+}) {
   const detail = useTransferDetail(no);
   const d = detail.data;
   const columns: ColumnsType<TransferDetailLine> = [
@@ -433,7 +458,19 @@ function TransferDetailDrawer({ no, onClose }: { no: string | null; onClose: () 
     },
   ];
   return (
-    <Drawer title={no ? `调拨明细：${no}` : '调拨明细'} open={no !== null} onClose={onClose} width={720}>
+    <Drawer
+      title={no ? `调拨明细：${no}` : '调拨明细'}
+      open={no !== null}
+      onClose={onClose}
+      width={720}
+      extra={
+        d ? (
+          <Button icon={<PrinterOutlined aria-hidden />} onClick={() => onPreview(d)}>
+            打印预览
+          </Button>
+        ) : null
+      }
+    >
       {d ? (
         <Space direction="vertical" style={{ width: '100%' }} size="middle">
           <Space size="large" wrap>
