@@ -266,7 +266,7 @@ OpenAPI 还没有（`docs/EXTENSIBILITY.md` A.3 暂缓）。契约就是本仓�
 | `/api/sync` | `routes/sync.ts` | **不要。** hello / 拉事件 / peers / 局域网地址是 ①② 的对等协议 |
 | `/api/backups` | `routes/backups.ts` | **不要。** 那是本机 SQLite 文件的滚动备份。平台用自己的库备份 |
 
-本仓库还没做、平台一接现有前端就必须有的一项：`packages/app` 的 API base URL（`docs/EXTENSIBILITY.md` A.1）。今天全部 `fetch` 相对路径，默认与后端同源。平台侧同时要配 CORS，来源包括浏览器域名；若桌面壳直连平台，还包括 `tauri://localhost`。聊天 SSE 的跨源单独验，不要只验 JSON。
+支持的路径是相对 `/api`，加上本机服务的 `platformBaseUrl`，再由 `proxyPlatform` 转发。浏览器不调用平台 origin。请求头只转发 `authorization`、`content-type`、`accept`、`x-workspace-id`，不转发其它头。响应头只复制 `content-type`、`cache-control`、`x-accel-buffering`；不转发 `Set-Cookie`；正文是上游 body。`/api/connection` 和静态页留在本机服务。桌面壳不直接调用平台。本机 `onewms.db` 不指向远端主机。`docs/EXTENSIBILITY.md` A.1（浏览器直连的 base URL、CORS、`tauri://localhost`）仍未完成，勾选保持空。平台没有 CORS。
 
 ---
 
@@ -294,18 +294,20 @@ OpenAPI 还没有（`docs/EXTENSIBILITY.md` A.3 暂缓）。契约就是本仓�
 
 租户提交的 JSON（实体、字段、流程、页面）会直接改变服务端行为。上限做在平台，不做在本仓库。超限在写入前拒绝，正文 `{ "code": "QUOTA_EXCEEDED", "message", "quota" }`，状态 429。不执行任何租户提交的代码。
 
-第一版就卡这些数，默认值写死成常量，改常量即可，先不做计费表：
+一家客户只有一个工作区，由平台开户，不再按「一个用户最多拥有 3 个工作区」计算。成员上限来自该客户的套餐：试用 10 人 / 1 仓，标准 50 人 / 5 仓，企业 200 人 / 30 仓。超级管理员可以把这两项改成 1 到 100000 的整数。成员数达到套餐上限 → `429 QUOTA_EXCEEDED`，`quota` 为 `members`。仓库数达到套餐上限后再建仓 → `429 QUOTA_EXCEEDED`，`quota` 为 `warehouses`。改名、重复编码不记成新仓库。
+
+其余上限仍是常量，账本接通后再执行：
 
 | 配额 | 默认 |
 |---|---|
-| 一个用户名下拥有的工作区（自己是 owner） | 3 |
-| 一个工作区的成员数 | 50 |
 | 单租户声明式实体数、每个实体的字段数、页面数 | 各 30 |
 | 单次迁移包的事件条数 | 200000 |
 | 事件追加 | 每个工作区每分钟 600 条 |
 | 对接连接器数量 | 20 |
 
-流程与条件 DSL 的复杂度上限先留名字，不实现：条件 DSL 尚未排期。订阅计费以后只改变这些数字，不改变 §6 的角色。
+流程条件数量上限 30，`quota` 为 `conditions`。一条 `when` 算一条；用 `&&` 或 `||` 拼起来按段数算。内置模块在边上标了 `providedBy`、并且该模块配置里没有声明式 manifest 的，不计入。客户自己加的、以及客户声明的模块带上的，计入。新账本有 3 条没有提供者的基础边（收货后直接完成、进入拣货、不拣货直接发货），这 3 条计入，所以还能再加 27 条。账本里已经有的条件可以原样保留，确认之后计入的条数变多并且超过 30 才拒绝。字段级业务规则的表达式语言仍未排期。订阅计费以后只改变这些数字，不改变 §6 的角色。
+
+平台现行文本以 OneWMSService/PLATFORM.md 为准。
 
 ---
 

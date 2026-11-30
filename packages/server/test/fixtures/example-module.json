@@ -1,0 +1,52 @@
+{
+  "id": "example.asset",
+  "name": "资产台账",
+  "description": "纯 JSON 示例模块。不随账本种子安装，复制后经 dyn.module.register 确认即可用。",
+  "version": "1.0.0",
+  "capabilities": ["db.read", "db.write"],
+  "records": [
+    {
+      "id": "dyn.example.asset.asset",
+      "label": "资产",
+      "note": "列结构由本文件定义",
+      "fields": [
+        {
+          "key": "name",
+          "label": "名称",
+          "type": "string",
+          "queryable": true,
+          "description": "资产名称"
+        },
+        {
+          "key": "qty",
+          "label": "数量",
+          "type": "number"
+        }
+      ]
+    }
+  ],
+  "ui": {
+    "pages": [
+      {
+        "id": "ui.example.asset.assets",
+        "label": "资产台账",
+        "kind": "record-list",
+        "record": "dyn.example.asset.asset",
+        "category": "registry",
+        "icon": "DatabaseOutlined",
+        "description": "资产清单"
+      }
+    ]
+  },
+  "settings": {
+    "schema": {
+      "type": "object",
+      "properties": {
+        "site": { "type": "string", "description": "默认存放地点" },
+        "unit": { "type": "string", "enum": ["piece", "set"], "description": "计量单位" },
+        "warnQty": { "type": "integer", "minimum": 0, "description": "数量预警" },
+        "trackSerial": { "type": "boolean", "description": "是否记录序列号" }
+      }
+    }
+  }
+}

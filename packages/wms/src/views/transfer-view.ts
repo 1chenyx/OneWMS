@@ -34,6 +34,8 @@ export interface TransferLineRecord {
   readonly toLocationId: string;
   readonly batchNo: string;
   readonly quantity: number;
+  /** 序列号。没有时不出现，避免把没编号的行说成空数组。 */
+  readonly serials?: readonly string[];
 }
 
 interface TransferRow {
@@ -53,6 +55,19 @@ interface TransferLineRow {
   to_location_id: string;
   batch_no: string;
   quantity: number;
+  serials: string | null;
+}
+
+function parseSerials(raw: string | null): string[] | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return undefined;
+    const serials = parsed.filter((item): item is string => typeof item === 'string' && item.length > 0);
+    return serials.length > 0 ? serials : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 function rowToRecord(row: TransferRow): TransferRecord {
@@ -96,9 +111,9 @@ export class TransferView {
             env.createdAt,
           );
         const insertLine = this.db.prepare(
-          `INSERT INTO wms_transfer_line (id, workspace_id, transfer_id, sku_id, from_location_id, to_location_id, batch_no, quantity)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT (id) DO UPDATE SET quantity = excluded.quantity`,
+          `INSERT INTO wms_transfer_line (id, workspace_id, transfer_id, sku_id, from_location_id, to_location_id, batch_no, quantity, serials)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT (id) DO UPDATE SET quantity = excluded.quantity, serials = excluded.serials`,
         );
         for (const line of p.lines) {
           insertLine.run(
@@ -110,6 +125,7 @@ export class TransferView {
             line.toLocationId,
             line.batchNo,
             line.quantity,
+            line.serials && line.serials.length > 0 ? JSON.stringify(line.serials) : null,
           );
         }
         break;
@@ -146,18 +162,22 @@ export class TransferView {
   lines(transferId: string): TransferLineRecord[] {
     const rows = this.db
       .prepare<unknown[], TransferLineRow>(
-        `SELECT sku_id, from_location_id, to_location_id, batch_no, quantity
+        `SELECT sku_id, from_location_id, to_location_id, batch_no, quantity, serials
          FROM wms_transfer_line WHERE workspace_id = ? AND transfer_id = ?
          ORDER BY sku_id, from_location_id, to_location_id, batch_no`,
       )
       .all(this.workspaceId, transferId) as unknown as TransferLineRow[];
-    return rows.map((r) => ({
-      skuId: r.sku_id,
-      fromLocationId: r.from_location_id,
-      toLocationId: r.to_location_id,
-      batchNo: r.batch_no,
-      quantity: r.quantity,
-    }));
+    return rows.map((r) => {
+      const serials = parseSerials(r.serials);
+      return {
+        skuId: r.sku_id,
+        fromLocationId: r.from_location_id,
+        toLocationId: r.to_location_id,
+        batchNo: r.batch_no,
+        quantity: r.quantity,
+        ...(serials ? { serials } : {}),
+      };
+    });
   }
 
   #byIdRaw(id: string): TransferRow | undefined {

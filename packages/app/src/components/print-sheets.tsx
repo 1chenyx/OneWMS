@@ -81,16 +81,20 @@ export function pickingToPrintDoc(picking: Picking): PrintDoc {
       state: pickingStateLabel(picking.state),
       note: picking.note ?? '',
     },
-    lines: picking.lines.map((line) => ({
-      mark: '□',
-      skuCode: line.skuCode,
-      skuName: line.skuName,
-      suggestedLocationCode: line.suggestedLocationCode,
-      suggestedBatchNo: line.suggestedBatchNo,
-      qtyToPick: fmtQty(line.qtyToPick, line.unit),
-      pickedQty: fmtQty(line.pickedQty, line.unit),
-      orderNo: line.orderNo,
-    })),
+    lines: picking.lines.map((line) => {
+      const pallets = (line.lpns?.length ? line.lpns : line.suggestedLpns) ?? [];
+      const palletText = pallets.map((row) => row.lpnCode).join('、');
+      return {
+        mark: '□',
+        skuCode: line.skuCode,
+        skuName: line.skuName,
+        suggestedLocationCode: palletText ? `${line.suggestedLocationCode}（${palletText}）` : line.suggestedLocationCode,
+        suggestedBatchNo: line.suggestedBatchNo,
+        qtyToPick: fmtQty(line.qtyToPick, line.unit),
+        pickedQty: fmtQty(line.pickedQty, line.unit),
+        orderNo: line.orderNo,
+      };
+    }),
     totals: {},
   };
 }

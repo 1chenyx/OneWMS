@@ -16,12 +16,15 @@ export interface FieldCommandPort {
 
 /**
  * 手机只打具名路由。收货是修订和转移到 received，上架是 putaway。
+ * 拣货可以录入和关单。盘点只能录实盘，不能建单、取消或关单。
  * 不放开工具总线、建单，也不接受查询串。
  */
 const ORDER_WRITE = /^\/api\/orders\/[^/]+\/(?:revise|transition|putaway)$/;
+const PICK_WRITE = /^\/api\/pickings\/[^/]+\/(?:pick|close)$/;
+const COUNT_WRITE = /^\/api\/stocktakes\/[^/]+\/count$/;
 
 export function isFieldWritePath(path: string): boolean {
-  return path === '/api/health' || ORDER_WRITE.test(path);
+  return path === '/api/health' || ORDER_WRITE.test(path) || PICK_WRITE.test(path) || COUNT_WRITE.test(path);
 }
 
 async function readBody(res: Response): Promise<unknown> {

@@ -21,6 +21,7 @@ import {
 import { assertLooseEnough } from '../state/lpn-policy.js';
 import { bucketReservationNotice } from '../state/reservation.js';
 import { appendSerialPlans, planQuantitySerials, rejectSerialKeyWhenOff } from '../state/serial-policy.js';
+import { assertLocationsNotCounting } from '../state/stocktake-lock.js';
 import { auditInventory } from '../queries/inventory-queries.js';
 import { def, type WorkspaceResolver } from './tool-def.js';
 
@@ -65,6 +66,7 @@ export function createInventoryTools(resolveWorkspace: WorkspaceResolver): ToolD
       const sku = ws.skus.byCode(params.skuCode);
       if (!sku) throw new SkuNotFoundError(params.skuCode);
       const loc = resolveLocation(ws, params.locationCode);
+      assertLocationsNotCounting(ws, [loc.locationId]);
       const delta = assertNonZeroQty(params.delta, 'delta');
       if (delta < 0 && params.batchExpiryDate) {
         throw new Error('TOOL_REJECTED: 出库（负 delta）不支持批次效期——效期随入库声明');
@@ -177,6 +179,7 @@ export function createInventoryTools(resolveWorkspace: WorkspaceResolver): ToolD
       const quantity = assertPositiveQty(params.quantity, 'quantity');
       const from = resolveLocation(ws, params.fromLocationCode);
       const to = resolveLocation(ws, params.toLocationCode);
+      assertLocationsNotCounting(ws, [from.locationId, to.locationId]);
       const batch = resolveBatch(params.batchNo, undefined); // 移库不带效期（批次属性已在入库登记）
       if (from.locationId === to.locationId) {
         throw new Error('TOOL_REJECTED: 源库位与目标库位相同');

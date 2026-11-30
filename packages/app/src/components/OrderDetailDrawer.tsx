@@ -201,6 +201,19 @@ export default function OrderDetailDrawer({
           {policy.reason ? <Alert type="info" showIcon message={policy.reason} /> : null}
           <div style={{ fontSize: 13, lineHeight: 1.8 }}>
             <div>状态：{stateLabel(order.state, order.direction)}</div>
+            {typeof order.priority === 'number' ? <div>优先级：{order.priority}</div> : null}
+            {order.qcResult ? (
+              <div>
+                质检：{order.qcResult === 'pass' ? '合格' : order.qcResult === 'concession' ? '让步接收' : '不合格'}
+                {order.qcNote ? `（${order.qcNote}）` : ''}
+              </div>
+            ) : null}
+            {order.carrierCode || order.waybillNo ? (
+              <div>
+                承运商：{order.carrierName || order.carrierCode || '未登记'}
+                {order.waybillNo ? `，运单 ${order.waybillNo}` : ''}
+              </div>
+            ) : null}
             <div>创建时间：{order.createdAt.slice(0, 19).replace('T', ' ')}</div>
             {order.returnOfOrderNo ? <div>原单号：{order.returnOfOrderNo}（不能改）</div> : null}
             {editing && draft && policy.partner ? (

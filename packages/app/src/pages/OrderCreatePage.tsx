@@ -4,6 +4,7 @@ import { MinusCircleOutlined, PlusOutlined } from '@ant-design/icons';
 import { App as AntApp, Button, Card, Input, InputNumber, Segmented, Select, Table, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { ApiError, skuLabel } from '../api/client';
+import type { Gs1ParseResult } from '../api/client';
 import type { InventoryBucketRow, InventoryRow, Location, Sku } from '../api/client';
 import {
   useCreateOrder,
@@ -17,7 +18,9 @@ import {
 import PageHeader from '../components/PageHeader';
 import { useDraftNumber } from '../components/use-seeded-code';
 import ScanInput from '../components/ScanInput';
+import Gs1FreshModal from '../components/Gs1FreshModal';
 import { catalogUnitPrice, fmtMoney, fmtQty, lineAmount, orderAmount } from '../lib/format';
+import { readGs1Scan } from '../lib/gs1-scan';
 import { findScanTarget, parseQtyText } from '../lib/scan';
 import { monoCell, numCell } from '../components/table-style';
 import { readAllocation } from './use-outbound-rules';
@@ -102,36 +105,60 @@ function splitSerials(text: string): string[] {
     .filter((part) => part.length > 0);
 }
 
+function joinSerial(text: string, serial: string): string {
+  if (!serial) return text;
+  const parts = splitSerials(text);
+  if (parts.includes(serial)) return text;
+  return [...parts, serial].join(' ');
+}
+
 function withScan(
   lines: LineDraft[],
   skuCode: string,
   defaultUnit = '',
   unitPrice?: number | null,
+  fill?: { quantity: number; batchNo: string; expiry: string; serial: string },
 ): { lines: LineDraft[]; key: string } {
   // 同货同录入单位才并一行：扫箱码累计箱数，扫瓶码（基本码）另起按基本单位的行——
   // 混着算会把一瓶算成一箱。已经在单上的行只加数量，不改单价。
-  const found = lines.findIndex((line) => line.skuCode === skuCode && line.unit === defaultUnit);
+  // GS1 还要批次和效期相同才并，避免两批货加进同一行。
+  const add = fill?.quantity ?? 1;
+  const batchNo = fill?.batchNo ?? '';
+  const expiry = fill?.expiry ?? '';
+  const found = lines.findIndex(
+    (line) =>
+      line.skuCode === skuCode &&
+      line.unit === defaultUnit &&
+      (!fill || (line.batchNo === batchNo && line.batchExpiryDate === expiry)),
+  );
   if (found >= 0) {
     const key = lines[found]!.key;
     return {
       key,
       lines: lines.map((line, index) =>
-        index === found ? { ...line, quantity: (line.quantity || 0) + 1 } : line,
+        index === found
+          ? { ...line, quantity: (line.quantity || 0) + add, serialsText: joinSerial(line.serialsText, fill?.serial ?? '') }
+          : line,
       ),
     };
   }
   const price = unitPrice === undefined ? {} : { unitPrice };
+  const seeded = {
+    skuCode,
+    quantity: add,
+    unit: defaultUnit,
+    ...(fill ? { batchNo, batchExpiryDate: expiry, serialsText: fill.serial } : {}),
+    ...price,
+  };
   const empty = lines.findIndex((line) => !line.skuCode.trim());
   if (empty >= 0) {
     const key = lines[empty]!.key;
     return {
       key,
-      lines: lines.map((line, index) =>
-        index === empty ? { ...line, skuCode, quantity: 1, unit: defaultUnit, ...price } : line,
-      ),
+      lines: lines.map((line, index) => (index === empty ? { ...line, ...seeded } : line)),
     };
   }
-  const added = { ...blankLine(), skuCode, quantity: 1, unit: defaultUnit, ...price };
+  const added = { ...blankLine(), ...seeded };
   return { key: added.key, lines: [...lines, added] };
 }
 
@@ -158,6 +185,8 @@ export default function OrderCreatePage({
   const [expectedAt, setExpectedAt] = useState('');
   const [lines, setLines] = useState<LineDraft[]>(() => [blankLine()]);
   const [focusKey, setFocusKey] = useState<string | null>(null);
+  const [freshGtin, setFreshGtin] = useState<string | null>(null);
+  const [lastScan, setLastScan] = useState('');
   // 数量框的原始文本（支持「2箱」这类写法）：敲键时先存原文再解析，失焦后归一成「数量+单位」
   const [qtyTexts, setQtyTexts] = useState<Record<string, string>>({});
 
@@ -201,7 +230,22 @@ export default function OrderCreatePage({
   });
   const focused = lines.find((line) => line.key === focusKey && line.skuCode) ?? kept[0] ?? null;
 
-  const handleScan = (code: string) => {
+  const rememberLine = (
+    skuCode: string,
+    defaultUnit: string,
+    unitPrice: number | null | undefined,
+    fill?: { quantity: number; batchNo: string; expiry: string; serial: string },
+  ) => {
+    setLines((prev) => {
+      const next = withScan(prev, skuCode, defaultUnit, unitPrice, fill);
+      setFocusKey(next.key);
+      const line = next.lines.find((item) => item.key === next.key);
+      if (line) setQtyTexts((texts) => ({ ...texts, [line.key]: `${line.quantity}${line.unit}` }));
+      return next.lines;
+    });
+  };
+
+  const applyPlainScan = (code: string) => {
     const target = findScanTarget(skuRows, code);
     if (!target) {
       const archived = findScanTarget((skus ?? []) as Sku[], code);
@@ -209,23 +253,64 @@ export default function OrderCreatePage({
       return;
     }
     const { sku } = target;
-    // 扫箱码 = 用户手里是整箱 → 直接按该包装入行；扫基本码 / 编码 = 单位由上次习惯决定
     const defaultUnit = target.unit !== '' ? target.unit : recallUnit(direction, sku.skuCode, sku);
-    setLines((prev) => {
-      // 新扫入的行带上这次扫出（或上次用过）的录入单位；已在本单且同单位的行只加数量
-      const next = withScan(
-        prev,
-        sku.skuCode,
-        defaultUnit,
-        priceOn ? catalogUnitPrice(sku, direction) : undefined,
-      );
-      setFocusKey(next.key);
-      // 数量变了（+1 / 新行）：数量框文本跟着刷新成「数量+单位」
-      const line = next.lines.find((l) => l.key === next.key);
-      if (line) setQtyTexts((texts) => ({ ...texts, [line.key]: `${line.quantity}${line.unit}` }));
-      return next.lines;
-    });
+    rememberLine(sku.skuCode, defaultUnit, priceOn ? catalogUnitPrice(sku, direction) : undefined);
     message.success(`已记入 ${sku.skuCode} · ${skuLabel(sku)}${defaultUnit ? `（按${defaultUnit}）` : ''}`);
+  };
+
+  const applyGs1 = (parsed: Gs1ParseResult) => {
+    if (!parsed.skuCode) {
+      message.warning('这串码没有商品码');
+      return;
+    }
+    const sku = skuRows.find((item) => item.skuCode === parsed.skuCode);
+    if (parsed.archived || (sku && (sku.status ?? 'active') === 'archived')) {
+      message.warning(`${parsed.skuCode} 已停用，不能开进单据`);
+      return;
+    }
+    const defaultUnit = parsed.unit ? parsed.unit : sku ? recallUnit(direction, parsed.skuCode, sku) : '';
+    const fill = {
+      quantity: parsed.quantity ?? 1,
+      batchNo: parsed.batchNo ?? '',
+      expiry: inbound ? (parsed.expiry ?? '') : '',
+      serial: parsed.serial ?? '',
+    };
+    rememberLine(parsed.skuCode, defaultUnit, sku && priceOn ? catalogUnitPrice(sku, direction) : undefined, fill);
+    const bits = [`已记入 ${parsed.skuCode}`];
+    if (sku) bits[0] = `已记入 ${parsed.skuCode} · ${skuLabel(sku)}`;
+    if (defaultUnit) bits.push(`按${defaultUnit}`);
+    bits.push(`数量 ${fill.quantity}`);
+    if (fill.batchNo) bits.push(`批次 ${fill.batchNo}`);
+    if (fill.expiry) bits.push(fill.expiry);
+    message.success(bits.join('，'));
+  };
+
+  const applyScan = async (code: string) => {
+    setLastScan(code);
+    let parsed: Gs1ParseResult | null = null;
+    try {
+      parsed = await readGs1Scan(code);
+    } catch (err) {
+      message.error(err instanceof ApiError ? err.message : '解析失败');
+      return;
+    }
+    if (!parsed || parsed.kind === 'plain') {
+      applyPlainScan(code);
+      return;
+    }
+    if (parsed.kind === 'invalid') {
+      message.error(parsed.reason ?? '这个码解不开');
+      return;
+    }
+    if (parsed.fresh) {
+      setFreshGtin(parsed.gtin ?? code);
+      return;
+    }
+    applyGs1(parsed);
+  };
+
+  const handleScan = (code: string) => {
+    void applyScan(code);
   };
 
   const save = async () => {
@@ -609,7 +694,7 @@ export default function OrderCreatePage({
             <ScanInput
               size="large"
               onScan={handleScan}
-              placeholder="扫条码或编码，回车加入。同一商品再扫一次，数量加 1"
+              placeholder="扫条码、编码或 GS1 码，回车加入"
               style={{ flex: '1 1 320px', width: 'auto', maxWidth: 640 }}
             />
             <Button icon={<PlusOutlined />} onClick={() => setLines((prev) => [...prev, blankLine()])}>
@@ -656,6 +741,16 @@ export default function OrderCreatePage({
           ) : null}
         </div>
       </Card>
+      <Gs1FreshModal
+        gtin={freshGtin}
+        skus={skuRows}
+        onClose={() => setFreshGtin(null)}
+        onBound={() => {
+          const code = lastScan;
+          setFreshGtin(null);
+          if (code) void applyScan(code);
+        }}
+      />
     </div>
   );
 }

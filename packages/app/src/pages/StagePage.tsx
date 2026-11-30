@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react';
-import { Alert, App as AntApp, Button, Card, Input, Table, Typography } from 'antd';
+import { Alert, App as AntApp, Button, Card, Input, Select, Table, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { useOrders, useProfileSnapshot, useTransitionOrder } from '../api/hooks';
 import { ApiError } from '../api/client';
 import type { Order } from '../api/client';
 import PageHeader from '../components/PageHeader';
+import CartonDesk from '../components/CartonDesk';
 import { monoCell, useClientPagination } from '../components/table-style';
 import { useAppNav } from '../app-nav';
 import { fmtQty } from '../lib/format';
@@ -22,6 +23,8 @@ export default function StagePage({
   fromStates,
   to,
   action,
+  verdicts,
+  carrierFilter = false,
 }: {
   title: string;
   subtitle: string;
@@ -32,20 +35,29 @@ export default function StagePage({
   fromStates: (modules: Record<string, { enabled?: boolean } | undefined>) => readonly string[];
   to: string;
   action: string;
+  /** 质检要记下结果。有这项时，不再显示单个确认按钮。 */
+  verdicts?: { label: string; to: string; qcResult: 'pass' | 'concession' | 'fail'; danger?: boolean }[];
+  /** 装车页按承运商分车。承运商模块关着时不显示。 */
+  carrierFilter?: boolean;
 }) {
   const pagination = useClientPagination();
   const { message } = AntApp.useApp();
   const { takeInitialFilter } = useAppNav();
   const [orderNoFilter, setOrderNoFilter] = useState(() => takeInitialFilter()?.orderNo ?? '');
+  const [carrierKey, setCarrierKey] = useState('all');
+  const [notes, setNotes] = useState<Record<string, string>>({});
   const snapshot = useProfileSnapshot();
   const off = snapshot.data?.modules[moduleId]?.enabled === false;
+  const packagingOn = moduleId === 'module.pack' && snapshot.data?.modules['module.packaging']?.enabled === true;
+  const suggestOn = snapshot.data?.modules['module.packaging']?.settings?.suggestCarton === true;
   const { data: orders, isLoading } = useOrders(direction);
   const transition = useTransitionOrder();
   const keyword = orderNoFilter.trim().toLowerCase();
 
   const modules = snapshot.data?.modules ?? {};
   const states = fromStates(modules);
-  const waiting = useMemo(
+  const carrierOn = carrierFilter && moduleOn(modules, 'module.carrier');
+  const stageRows = useMemo(
     () =>
       (Array.isArray(orders) ? orders : []).filter(
         (order) =>
@@ -55,11 +67,30 @@ export default function StagePage({
       ),
     [orders, direction, states, keyword],
   );
+  const carrierChoices = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const order of stageRows) {
+      if (order.carrierCode) map.set(order.carrierCode, order.carrierName || order.carrierCode);
+    }
+    return [...map.entries()];
+  }, [stageRows]);
+  const waiting = useMemo(() => {
+    if (!carrierOn || carrierKey === 'all') return stageRows;
+    if (carrierKey === 'none') return stageRows.filter((order) => !order.carrierCode);
+    return stageRows.filter((order) => order.carrierCode === carrierKey);
+  }, [stageRows, carrierOn, carrierKey]);
 
-  const confirm = async (orderNo: string) => {
+  const confirm = async (orderNo: string, verdict?: { label: string; to: string; qcResult: 'pass' | 'concession' | 'fail' }) => {
+    const note = notes[orderNo]?.trim();
     try {
-      await transition.mutateAsync({ orderNo, to });
-      message.success(`${orderNo} 已${action}`);
+      await transition.mutateAsync({
+        orderNo,
+        to: verdict?.to ?? to,
+        ...(verdict
+          ? { qcResult: verdict.qcResult, ...(note ? { qcNote: note } : {}) }
+          : {}),
+      });
+      message.success(verdict ? `${orderNo} 已记为${verdict.label}` : `${orderNo} 已${action}`);
     } catch (error) {
       message.error(error instanceof ApiError ? error.message : `操作失败：${String(error)}`);
     }
@@ -93,6 +124,27 @@ export default function StagePage({
         return `${order.lines.length} 行 / ${fmtQty(qty)}`;
       },
     },
+    ...(carrierOn
+      ? [
+          {
+            title: '承运商',
+            key: 'carrier',
+            render: (_: unknown, order: Order) =>
+              order.carrierCode ? (
+                <span>
+                  {order.carrierName || order.carrierCode}
+                  {order.waybillNo ? (
+                    <Typography.Text type="secondary" style={{ marginLeft: 6, fontSize: 12 }}>
+                      {order.waybillNo}
+                    </Typography.Text>
+                  ) : null}
+                </span>
+              ) : (
+                <Typography.Text type="secondary">未登记</Typography.Text>
+              ),
+          } satisfies ColumnsType<Order>[number],
+        ]
+      : []),
     { title: '备注', dataIndex: 'note', key: 'note', render: (value: string | null) => value ?? '-' },
     {
       title: '更新时间',
@@ -104,10 +156,35 @@ export default function StagePage({
     {
       title: '操作',
       key: 'actions',
-      width: 100,
+      width: verdicts ? 280 : 100,
       render: (_, order) =>
         off ? (
           <Typography.Text type="secondary">—</Typography.Text>
+        ) : verdicts ? (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <Input
+              size="small"
+              placeholder="说明（可选）"
+              aria-label={`${order.orderNo} 质检说明`}
+              value={notes[order.orderNo] ?? ''}
+              onChange={(event) => setNotes((prev) => ({ ...prev, [order.orderNo]: event.target.value }))}
+            />
+            <div style={{ display: 'flex', gap: 4 }}>
+              {verdicts.map((verdict) => (
+                <Button
+                  key={verdict.qcResult}
+                  size="small"
+                  type={verdict.danger ? 'default' : 'primary'}
+                  danger={verdict.danger}
+                  ghost={!verdict.danger && verdict.qcResult !== 'pass'}
+                  loading={transition.isPending && transition.variables?.orderNo === order.orderNo}
+                  onClick={() => void confirm(order.orderNo, verdict)}
+                >
+                  {verdict.label}
+                </Button>
+              ))}
+            </div>
+          </div>
         ) : (
           <Button
             size="small"
@@ -130,16 +207,32 @@ export default function StagePage({
         title={title}
         subtitle={subtitle}
         extra={
-          <Input
-            allowClear
-            placeholder="按单号过滤"
-            value={orderNoFilter}
-            onChange={(event) => setOrderNoFilter(event.target.value)}
-            style={{ width: 180 }}
-          />
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            {carrierOn ? (
+              <Select
+                aria-label="按承运商"
+                value={carrierKey}
+                onChange={setCarrierKey}
+                style={{ width: 160 }}
+                options={[
+                  { value: 'all', label: '全部承运商' },
+                  { value: 'none', label: '未登记' },
+                  ...carrierChoices.map(([value, label]) => ({ value, label })),
+                ]}
+              />
+            ) : null}
+            <Input
+              allowClear
+              placeholder="按单号过滤"
+              value={orderNoFilter}
+              onChange={(event) => setOrderNoFilter(event.target.value)}
+              style={{ width: 180 }}
+            />
+          </div>
         }
       />
       {off ? <Alert type="info" showIcon message={offMessage} /> : null}
+      {packagingOn ? <CartonDesk orders={waiting} suggestOn={suggestOn} /> : null}
       <Card className="list-card">
         <Table<Order>
           rowKey="id"
@@ -181,13 +274,18 @@ export function QcPage() {
   return (
     <StagePage
       title="质检"
-      subtitle="已收货的入库单在这里确认质检。质检后再上架或结束。"
+      subtitle="已收货的入库单在这里记下结果。合格或让步后再上架。不合格不能上架，取消会把已收数量扣回。"
       offMessage="质检已关闭。新的入库单收货后直接上架或结束。已经质检的单仍可继续。"
       moduleId="module.qc"
       direction="in"
       fromStates={RECEIVED}
       to="inspected"
       action="质检"
+      verdicts={[
+        { label: '合格', to: 'inspected', qcResult: 'pass' },
+        { label: '让步', to: 'inspected', qcResult: 'concession' },
+        { label: '不合格', to: 'qc_failed', qcResult: 'fail', danger: true },
+      ]}
     />
   );
 }
@@ -226,13 +324,14 @@ export function LoadPage() {
   return (
     <StagePage
       title="装车"
-      subtitle="打包之后的出库单在这里装车。装车后再回出库单发货。"
+      subtitle="打包之后的出库单在这里装车。承运商开着时可以按承运商分车。装车后再回出库单发货。"
       offMessage="装车已关闭。新的出库单跳过装车。已经装车的单仍可发货。"
       moduleId="module.load"
       direction="out"
       fromStates={LOAD_FROM}
       to="loaded"
       action="装车"
+      carrierFilter
     />
   );
 }

@@ -75,6 +75,58 @@ export class WarehouseNotFoundError extends CoreError {
   }
 }
 
+/** 承运商模块已关闭 */
+export class CarrierDisabledError extends CoreError {
+  constructor() {
+    super(
+      'WMS_CARRIER_DISABLED',
+      '承运商已关闭（module.carrier）。历史运单还在；请在模块里重新启用后再登记。',
+    );
+  }
+}
+
+/** 承运商编码已存在 */
+export class CarrierAlreadyExistsError extends CoreError {
+  constructor(carrierCode: string) {
+    super('WMS_CARRIER_EXISTS', `承运商编码已存在: ${carrierCode}`);
+  }
+}
+
+/** 承运商不存在 */
+export class CarrierNotFoundError extends CoreError {
+  constructor(carrierCode: string) {
+    super('WMS_CARRIER_NOT_FOUND', `承运商不存在: ${carrierCode}`);
+  }
+}
+
+/** 服务类型不是快递、专线或自提 */
+export class CarrierServiceTypeError extends CoreError {
+  constructor() {
+    super('WMS_CARRIER_SERVICE', '服务类型要是快递、专线或自提');
+  }
+}
+
+/** 这张单不能登记承运商 */
+export class CarrierOrderError extends CoreError {
+  constructor(message: string) {
+    super('WMS_CARRIER_ORDER', message);
+  }
+}
+
+/** 发货登记开了必填，但承运商或运单号还空着 */
+export class CarrierRequiredError extends CoreError {
+  constructor() {
+    super('WMS_CARRIER_REQUIRED', '发货登记要填写承运商和运单号');
+  }
+}
+
+/** 还没有运单，不能补轨迹 */
+export class ShipmentNotFoundError extends CoreError {
+  constructor(orderNo: string) {
+    super('WMS_SHIPMENT_NOT_FOUND', `出库单 ${orderNo} 还没有运单，先登记再补轨迹`);
+  }
+}
+
 // ── 库区（module.zone）─────────────────────────────
 
 /** 库区模块已关闭 */
@@ -257,7 +309,17 @@ export class LpnNotFoundError extends CoreError {
 /** 要动的数量里有一部分已经装在托盘上。 */
 export class LpnPackedError extends CoreError {
   constructor(label: string, take: number, loose: number) {
-    super('WMS_LPN_PACKED', `${label} 可动数量只有 ${loose}，这次要动 ${take}。已装托盘的货请整托移动或先卸下`);
+    super(
+      'WMS_LPN_PACKED',
+      `${label} 可动数量只有 ${loose}，这次要动 ${take}。已装托盘的货请按整托拣出、整托移动，或先卸下`,
+    );
+  }
+}
+
+/** 按托拣货没有整托带走：件数对不上、托被别人占了、或关单前托上的货变了。 */
+export class LpnPickError extends CoreError {
+  constructor(message: string) {
+    super('WMS_LPN_PICK', message);
   }
 }
 
@@ -847,6 +909,13 @@ export class QcRequiredError extends CoreError {
   }
 }
 
+/** 质检结果缺失、写错，或写到了不是质检的转移上 */
+export class QcResultError extends CoreError {
+  constructor(message: string) {
+    super('WMS_QC_RESULT', message);
+  }
+}
+
 /** 波次开着时，已创建不能直接拣货、发货或完成 */
 export class WaveRequiredError extends CoreError {
   constructor(orderNo: string) {
@@ -861,6 +930,104 @@ export class WaveBatchRequiredError extends CoreError {
       'WMS_WAVE_BATCH_REQUIRED',
       `出库单 ${orderNo} 要在波次页组波。勾上要一起拣的单，系统会给出波次号，并按库位把数量加总。`,
     );
+  }
+}
+
+/** 订单释放已关闭。新单不进待释放。 */
+export class ReleaseDisabledError extends CoreError {
+  constructor() {
+    super('WMS_RELEASE_DISABLED', '订单释放已关闭。新的出库单直接按原流程走。还在待释放的单，执行释放会直接放行。');
+  }
+}
+
+/** 释放开着时，已创建或待释放不能跳过闸门。 */
+export class ReleaseRequiredError extends CoreError {
+  constructor(orderNo: string) {
+    super('WMS_RELEASE_REQUIRED', `出库单 ${orderNo} 要先释放。可用量够了才能组波、拣货或发货。`);
+  }
+}
+
+/** 不能用单据流转直接改成已释放。要走释放。 */
+export class ReleaseRunRequiredError extends CoreError {
+  constructor(orderNo: string) {
+    super('WMS_RELEASE_RUN_REQUIRED', `出库单 ${orderNo} 要在释放页放行。系统按可用量检查，不够就继续等。`);
+  }
+}
+
+/** 指定的这一张可承诺量不够，整单保持待释放。 */
+export class ReleaseShortError extends CoreError {
+  constructor(orderNo: string, detail: string) {
+    super('WMS_RELEASE_SHORT', `出库单 ${orderNo} 可承诺量不够：${detail}`);
+  }
+}
+
+/** 只有待释放的出库单可以放行。 */
+export class ReleaseStateError extends CoreError {
+  constructor(orderNo: string) {
+    super('WMS_RELEASE_STATE', `出库单 ${orderNo} 不是待释放，不能放行。`);
+  }
+}
+
+/** 入库单不走释放。 */
+export class ReleaseOrderError extends CoreError {
+  constructor(orderNo: string) {
+    super('WMS_RELEASE_ORDER', `单据 ${orderNo} 不是出库单，不能释放。`);
+  }
+}
+
+/** 部分释放还不能把一行拆开。 */
+export class ReleasePartialError extends CoreError {
+  constructor() {
+    super('WMS_RELEASE_PARTIAL', '部分释放还不能拆行。请先关掉这项设置，整单够数才放。');
+  }
+}
+
+/** GS1 模块关闭。已登记的码还在，扫码按普通文本处理。 */
+export class Gs1DisabledError extends CoreError {
+  constructor() {
+    super('WMS_GS1_DISABLED', 'GS1 条码已关闭。扫到的码按普通文本处理。已登记的码留在商品上。');
+  }
+}
+
+/** GTIN 已经登记在某个商品上。 */
+export class Gs1ExistsError extends CoreError {
+  constructor(gtin: string, skuCode: string) {
+    super('WMS_GS1_EXISTS', `GTIN ${gtin} 已登记在 ${skuCode}`);
+  }
+}
+
+/** GTIN 格式或校验位不对，或码是空的。 */
+export class Gs1CodeError extends CoreError {
+  constructor(message: string) {
+    super('WMS_GS1_CODE', message);
+  }
+}
+
+/** 这个 GTIN 和别的商品的条码或包装条码是同一个码。 */
+export class Gs1BarcodeConflictError extends CoreError {
+  constructor(gtin: string, skuCode: string) {
+    super('WMS_GS1_BARCODE', `GTIN ${gtin} 和 ${skuCode} 的条码相同`);
+  }
+}
+
+/** 多级包装模块关闭。已登记的尺寸还在，单据仍按原来的包装单位录入。 */
+export class PackagingDisabledError extends CoreError {
+  constructor() {
+    super('WMS_PACKAGING_DISABLED', '多级包装已关闭。单据仍按原来的包装单位录入。已登记的尺寸留在商品上。');
+  }
+}
+
+/** 包装层级写不进去，或和商品上的换算对不上。 */
+export class PackagingLevelError extends CoreError {
+  constructor(message: string) {
+    super('WMS_PACKAGING_LEVEL', message);
+  }
+}
+
+/** 纸箱型号写不进去。 */
+export class PackagingCartonError extends CoreError {
+  constructor(message: string) {
+    super('WMS_PACKAGING_CARTON', message);
   }
 }
 
@@ -1065,13 +1232,10 @@ export class ScrapNoLinesError extends CoreError {
   }
 }
 
-/** 按序列号管理的 SKU 暂不进调拨/报损单（序列号随单据出库的联动未实现——先拒绝防账目漂移） */
-export class SerialManagedNotSupportedError extends CoreError {
-  constructor(skuCode: string, doc: string) {
-    super(
-      'WMS_SERIAL_MANAGED_NOT_SUPPORTED',
-      `SKU ${skuCode} 按序列号管理，暂不支持在${doc}中操作——请先经库存调整逐件处理序列号`,
-    );
+/** 库位正在盘点，结束前不能改这个范围里的库存 */
+export class StocktakeLocationLockedError extends CoreError {
+  constructor(where: string, stocktakeNo: string) {
+    super('WMS_STOCKTAKE_LOCKED', `${where}正在盘点（${stocktakeNo}），结束前不能改这些库存`);
   }
 }
 

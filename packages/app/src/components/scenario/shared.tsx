@@ -45,8 +45,8 @@ export const SCENARIOS: readonly ScenarioDef[] = [
   {
     id: 'pick',
     label: '拣选',
-    hint: '扫拣货单 → 按路径逐位扫位扫货 → 录数量',
-    steps: ['扫拣货单号', '扫库位', '扫 SKU 条码', '录数量'],
+    hint: '扫拣货单 → 按路径逐位扫库位。整托扫托盘号，散件扫货并录数量',
+    steps: ['扫拣货单号', '扫库位', '扫托盘或 SKU', '录数量'],
     requiresModule: 'module.picking',
   },
   {

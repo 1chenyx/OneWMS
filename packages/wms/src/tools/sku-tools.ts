@@ -6,6 +6,7 @@ import { def, type WorkspaceResolver } from './tool-def.js';
 import { assertCanTrack, rejectSerialTrackedWhenOff } from '../state/serial-policy.js';
 import { normalizePrice, rejectSkuPricesWhenOff } from '../state/price-policy.js';
 import { allocateCode } from '../numbering/allocate.js';
+import { QTY_EPS } from '../state/inventory-policy.js';
 import {
   assertBarcodeFree,
   normalizeBarcode,
@@ -422,6 +423,20 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
             ratio: hit.sku.packages?.find((p) => p.unit === hit.unit)?.ratio ?? null,
           },
         };
+      }
+      if (ws.profile.getSnapshot().modules['module.packaging']?.enabled === true) {
+        const level = ws.packs.byBarcode(trimmed);
+        const owner = level ? ws.skus.byId(level.skuId) : undefined;
+        const pkg = owner?.packages?.find((item) => item.unit === level?.name);
+        if (level && owner && pkg && Math.abs(pkg.ratio - level.qtyPerLevel) <= QTY_EPS) {
+          return {
+            skuId: owner.id,
+            skuCode: owner.skuCode,
+            name: owner.name,
+            barcode: owner.barcode,
+            package: { unit: level.name, ratio: level.qtyPerLevel },
+          };
+        }
       }
       throw new SkuNotFoundError(trimmed);
     },

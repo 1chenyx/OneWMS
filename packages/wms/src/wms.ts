@@ -35,6 +35,7 @@ import { returnManifest } from './return-manifest.js';
 import { asnManifest } from './asn-manifest.js';
 import { outboundPickedPatch, outboundPickingPatch, pickingManifest } from './picking-manifest.js';
 import { qcManifest } from './qc-manifest.js';
+import { inboundQcResultPatch } from './state/qc-result.js';
 import { waveManifest } from './wave-manifest.js';
 import { packManifest } from './pack-manifest.js';
 import { loadManifest } from './load-manifest.js';
@@ -59,11 +60,22 @@ import { TransferView } from './views/transfer-view.js';
 import { ScrapView } from './views/scrap-view.js';
 import { ReportView } from './views/report-view.js';
 import { IntegrationCodeView } from './views/integration-code-view.js';
+import { CarrierView } from './views/carrier-view.js';
+import { GtinView } from './views/gtin-view.js';
+import { PackView } from './views/pack-view.js';
 import { reportManifest } from './report-manifest.js';
 import { createReportTools } from './tools/report-tools.js';
 import { scenarioManifest } from './scenario-manifest.js';
 import { rbacManifest } from './rbac-manifest.js';
 import { priceManifest } from './price-manifest.js';
+import { carrierManifest } from './carrier-manifest.js';
+import { createCarrierTools } from './tools/carrier-tools.js';
+import { outboundReleasePatch, releaseManifest } from './release-manifest.js';
+import { createReleaseTools } from './tools/release-tools.js';
+import { gs1Manifest } from './gs1-manifest.js';
+import { createGs1Tools } from './tools/gs1-tools.js';
+import { packagingManifest } from './packaging-manifest.js';
+import { createPackagingTools } from './tools/packaging-tools.js';
 
 /**
  * WmsDomain —— 领域装配器：把仓储领域「挂载」到一个内核实例上。
@@ -99,6 +111,10 @@ export class WmsDomain {
   readonly #scenarioManifest: ModuleManifest;
   readonly #rbacManifest: ModuleManifest;
   readonly #priceManifest: ModuleManifest;
+  readonly #carrierManifest: ModuleManifest;
+  readonly #releaseManifest: ModuleManifest;
+  readonly #gs1Manifest: ModuleManifest;
+  readonly #packagingManifest: ModuleManifest;
   readonly #cache = new Map<string, WmsWorkspace>();
 
   private constructor(core: OneCore) {
@@ -118,6 +134,10 @@ export class WmsDomain {
     const transferToolDefs = createTransferTools((id) => this.workspace(id));
     const scrapToolDefs = createScrapTools((id) => this.workspace(id));
     const reportToolDefs = createReportTools((id) => this.workspace(id));
+    const carrierToolDefs = createCarrierTools((id) => this.workspace(id));
+    const releaseToolDefs = createReleaseTools((id) => this.workspace(id));
+    const gs1ToolDefs = createGs1Tools((id) => this.workspace(id));
+    const packagingToolDefs = createPackagingTools((id) => this.workspace(id));
     for (const tool of [
       ...toolDefs,
       ...putawayToolDefs,
@@ -129,6 +149,10 @@ export class WmsDomain {
       ...transferToolDefs,
       ...scrapToolDefs,
       ...reportToolDefs,
+      ...carrierToolDefs,
+      ...releaseToolDefs,
+      ...gs1ToolDefs,
+      ...packagingToolDefs,
     ]) {
       bus.register(tool);
     }
@@ -156,6 +180,10 @@ export class WmsDomain {
     this.#scenarioManifest = scenarioManifest();
     this.#rbacManifest = rbacManifest();
     this.#priceManifest = priceManifest();
+    this.#carrierManifest = carrierManifest(carrierToolDefs);
+    this.#releaseManifest = releaseManifest(releaseToolDefs);
+    this.#gs1Manifest = gs1Manifest(gs1ToolDefs);
+    this.#packagingManifest = packagingManifest(packagingToolDefs);
     core.exposeModuleRegistry().registerManifest(this.#manifest);
     core.exposeModuleRegistry().registerManifest(this.#putawayManifest);
     core.exposeModuleRegistry().registerManifest(this.#reversalManifest);
@@ -178,6 +206,10 @@ export class WmsDomain {
     core.exposeModuleRegistry().registerManifest(this.#scenarioManifest);
     core.exposeModuleRegistry().registerManifest(this.#rbacManifest);
     core.exposeModuleRegistry().registerManifest(this.#priceManifest);
+    core.exposeModuleRegistry().registerManifest(this.#carrierManifest);
+    core.exposeModuleRegistry().registerManifest(this.#releaseManifest);
+    core.exposeModuleRegistry().registerManifest(this.#gs1Manifest);
+    core.exposeModuleRegistry().registerManifest(this.#packagingManifest);
   }
 
   /** 把领域挂到内核上（幂等心智：attach 两次 = 工具覆盖注册 + 表 IF NOT EXISTS + 目录覆盖登记） */
@@ -215,6 +247,10 @@ export class WmsDomain {
         this.#scenarioManifest,
         this.#rbacManifest,
         this.#priceManifest,
+        this.#carrierManifest,
+        this.#releaseManifest,
+        this.#gs1Manifest,
+        this.#packagingManifest,
       );
       this.#cache.set(workspaceId, ws);
     }
@@ -261,6 +297,9 @@ export class WmsWorkspace {
   readonly lpns: LpnView;
   readonly reports: ReportView;
   readonly codes: IntegrationCodeView;
+  readonly carriers: CarrierView;
+  readonly gtins: GtinView;
+  readonly packs: PackView;
 
   readonly #facade: WorkspaceFacade;
   readonly #db: Database.Database;
@@ -287,6 +326,10 @@ export class WmsWorkspace {
   readonly #scenarioManifest: ModuleManifest;
   readonly #rbacManifest: ModuleManifest;
   readonly #priceManifest: ModuleManifest;
+  readonly #carrierManifest: ModuleManifest;
+  readonly #releaseManifest: ModuleManifest;
+  readonly #gs1Manifest: ModuleManifest;
+  readonly #packagingManifest: ModuleManifest;
   #cursor = -1;
 
   constructor(
@@ -315,6 +358,10 @@ export class WmsWorkspace {
     scenarioManifest: ModuleManifest,
     rbacManifest: ModuleManifest,
     priceManifest: ModuleManifest,
+    carrierManifest: ModuleManifest,
+    releaseManifest: ModuleManifest,
+    gs1Manifest: ModuleManifest,
+    packagingManifest: ModuleManifest,
   ) {
     this.#facade = core.workspace(workspaceId);
     this.#db = db;
@@ -341,6 +388,10 @@ export class WmsWorkspace {
     this.#scenarioManifest = scenarioManifest;
     this.#rbacManifest = rbacManifest;
     this.#priceManifest = priceManifest;
+    this.#carrierManifest = carrierManifest;
+    this.#releaseManifest = releaseManifest;
+    this.#gs1Manifest = gs1Manifest;
+    this.#packagingManifest = packagingManifest;
     this.events = this.#facade.events;
     this.fields = this.#facade.fields;
     this.tools = this.#facade.tools;
@@ -364,6 +415,9 @@ export class WmsWorkspace {
     this.lpns = this.#projections.lpns;
     this.reports = this.#projections.reports;
     this.codes = this.#projections.codes;
+    this.carriers = this.#projections.carriers;
+    this.gtins = this.#projections.gtins;
+    this.packs = this.#projections.packs;
     // 投影版本戳（层 1）：代码里的派生规则比库里记的新 → 整组重建十张表。
     // 放在 sync() 之前：replay() 自带清空 + 游标复位 + 全量重放，跑完游标已推到
     // 末尾，随后的 sync() 自然是空转——不会重放两遍。
@@ -397,10 +451,16 @@ export class WmsWorkspace {
     this.#installOptional(this.#reportManifest);
     this.#installOptional(this.#scenarioManifest);
     this.#installOptional(this.#priceManifest);
+    this.#installOptional(this.#carrierManifest);
+    this.#installOptional(this.#releaseManifest);
+    this.#installOptional(this.#gs1Manifest);
+    this.#installOptional(this.#packagingManifest);
     this.#installOptIn(this.#rbacManifest, '用户与角色默认停用：单人本地作业不需要账号');
     this.#alignPickingGate();
     this.#alignPickedState();
     this.#alignPutawayGate();
+    this.#alignQcResult();
+    this.#alignRelease();
   }
 
   /**
@@ -457,6 +517,57 @@ export class WmsWorkspace {
       }
       console.warn(
         `[module.picking] 出库流程未能补上拣货开关：${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  }
+
+  /** 老库补「质检不合格」。新库安装时已经贡献过，这里是空操作。 */
+  #alignQcResult(): void {
+    const inbound = this.profile.getSnapshot().workflows.inbound;
+    if (!inbound) return;
+    const patch = inboundQcResultPatch(inbound);
+    if (!patch) return;
+    const actor = `module:module.qc@${this.#nodeId}`;
+    let proposalId: string | undefined;
+    try {
+      proposalId = this.profile.propose(actor, patch, '入库增加质检不合格').proposalId;
+      this.profile.confirm(proposalId, actor);
+    } catch (e) {
+      if (proposalId) {
+        try {
+          this.profile.reject(proposalId);
+        } catch {
+          // 提议已经不在待确认里
+        }
+      }
+      console.warn(
+        `[module.qc] 入库流程未能补上质检不合格：${e instanceof Error ? e.message : String(e)}`,
+      );
+    }
+  }
+
+  /** 老库补「待释放 / 已释放」。新库安装时已经贡献过，这里是空操作。 */
+  #alignRelease(): void {
+    if (!this.profile.getSnapshot().modules['module.release']) return;
+    const outbound = this.profile.getSnapshot().workflows.outbound;
+    if (!outbound) return;
+    const patch = outboundReleasePatch(outbound);
+    if (!patch) return;
+    const actor = `module:module.release@${this.#nodeId}`;
+    let proposalId: string | undefined;
+    try {
+      proposalId = this.profile.propose(actor, patch, '出库增加待释放').proposalId;
+      this.profile.confirm(proposalId, actor);
+    } catch (e) {
+      if (proposalId) {
+        try {
+          this.profile.reject(proposalId);
+        } catch {
+          // 提议已经不在待确认里
+        }
+      }
+      console.warn(
+        `[module.release] 出库流程未能补上待释放：${e instanceof Error ? e.message : String(e)}`,
       );
     }
   }

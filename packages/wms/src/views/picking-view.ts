@@ -47,6 +47,10 @@ export interface PickingLineRecord {
   readonly pickedBatchNo: string | null;
   /** 录入过实拣，含明确拣 0。老行没有这列时用实拣量 > 0 代替 */
   readonly confirmed: boolean;
+  /** 建单时建议按整托拣的托。老行没有这列时为空 */
+  readonly suggestedLpns: readonly { lpnId: string; lpnCode: string; quantity: number }[];
+  /** 已经确认按整托拣走的托 */
+  readonly pickedLpns: readonly { lpnId: string; lpnCode: string; batchNo: string; quantity: number }[];
 }
 
 interface PickingRow {
@@ -71,6 +75,15 @@ interface PickingLineRow {
   picked_location_id: string | null;
   picked_batch_no: string | null;
   confirmed: number;
+  suggested_lpns: string | null;
+}
+
+interface PickingLpnRow {
+  line_id: string;
+  lpn_id: string;
+  lpn_code: string;
+  batch_no: string;
+  quantity: number;
 }
 
 function rowToRecord(row: PickingRow): PickingRecord {
@@ -84,7 +97,28 @@ function rowToRecord(row: PickingRow): PickingRecord {
   };
 }
 
-function lineRowToRecord(r: PickingLineRow): PickingLineRecord {
+function parseSuggestedLpns(raw: string | null): { lpnId: string; lpnCode: string; quantity: number }[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    const rows: { lpnId: string; lpnCode: string; quantity: number }[] = [];
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const row = item as { lpnId?: unknown; lpnCode?: unknown; quantity?: unknown };
+      if (typeof row.lpnId !== 'string' || typeof row.lpnCode !== 'string' || typeof row.quantity !== 'number') continue;
+      rows.push({ lpnId: row.lpnId, lpnCode: row.lpnCode, quantity: row.quantity });
+    }
+    return rows;
+  } catch {
+    return [];
+  }
+}
+
+function lineRowToRecord(
+  r: PickingLineRow,
+  pickedLpns: readonly { lpnId: string; lpnCode: string; batchNo: string; quantity: number }[],
+): PickingLineRecord {
   return {
     id: r.id,
     orderId: r.order_id,
@@ -98,6 +132,8 @@ function lineRowToRecord(r: PickingLineRow): PickingLineRecord {
     pickedLocationId: r.picked_location_id,
     pickedBatchNo: r.picked_batch_no,
     confirmed: r.confirmed === 1 || r.picked_qty > QTY_EPS,
+    suggestedLpns: parseSuggestedLpns(r.suggested_lpns),
+    pickedLpns,
   };
 }
 
@@ -120,8 +156,8 @@ export class PickingView {
           )
           .run(p.pickingId, this.workspaceId, p.pickingNo, p.note ?? null, env.createdAt, env.createdAt);
         const insertLine = this.db.prepare(
-          `INSERT INTO wms_picking_line (id, workspace_id, picking_id, order_id, order_no, order_line_id, sku_id, qty_to_pick, suggested_location_id, suggested_batch_no, picked_qty, picked_location_id, picked_batch_no, created_at, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?, ?)`,
+          `INSERT INTO wms_picking_line (id, workspace_id, picking_id, order_id, order_no, order_line_id, sku_id, qty_to_pick, suggested_location_id, suggested_batch_no, picked_qty, picked_location_id, picked_batch_no, suggested_lpns, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, ?, ?, ?)`,
         );
         for (const line of p.lines) {
           insertLine.run(
@@ -135,6 +171,7 @@ export class PickingView {
             line.qtyToPick,
             line.suggestedLocationId,
             line.suggestedBatchNo,
+            line.suggestedLpns && line.suggestedLpns.length > 0 ? JSON.stringify(line.suggestedLpns) : null,
             env.createdAt,
             env.createdAt,
           );
@@ -183,6 +220,17 @@ export class PickingView {
         for (const row of allocations) {
           if (row.quantity <= QTY_EPS) continue;
           insertAlloc.run(this.workspaceId, p.lineId, row.locationId, row.batchNo, row.quantity);
+        }
+        this.db
+          .prepare(`DELETE FROM wms_picking_lpn WHERE workspace_id = ? AND line_id = ?`)
+          .run(this.workspaceId, p.lineId);
+        const insertLpn = this.db.prepare(
+          `INSERT INTO wms_picking_lpn (workspace_id, line_id, lpn_id, lpn_code, batch_no, quantity)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        );
+        for (const row of p.lpns ?? []) {
+          if (row.quantity <= QTY_EPS) continue;
+          insertLpn.run(this.workspaceId, p.lineId, row.lpnId, row.lpnCode, row.batchNo, row.quantity);
         }
         // 实拣改的是行，清单按单头更新时间排，所以单头一起推进
         this.db
@@ -234,12 +282,33 @@ export class PickingView {
   lines(pickingId: string): PickingLineRecord[] {
     const rows = this.db
       .prepare<unknown[], PickingLineRow>(
-        `SELECT id, order_id, order_no, order_line_id, sku_id, qty_to_pick, suggested_location_id, suggested_batch_no, picked_qty, picked_location_id, picked_batch_no, confirmed
+        `SELECT id, order_id, order_no, order_line_id, sku_id, qty_to_pick, suggested_location_id, suggested_batch_no, picked_qty, picked_location_id, picked_batch_no, confirmed, suggested_lpns
          FROM wms_picking_line WHERE workspace_id = ? AND picking_id = ?
          ORDER BY order_no, rowid`,
       )
       .all(this.workspaceId, pickingId) as unknown as PickingLineRow[];
-    return rows.map(lineRowToRecord);
+    const takes = this.db
+      .prepare<unknown[], PickingLpnRow>(
+        `SELECT line_id, lpn_id, lpn_code, batch_no, quantity
+         FROM wms_picking_lpn
+         WHERE workspace_id = ? AND line_id IN (
+           SELECT id FROM wms_picking_line WHERE workspace_id = ? AND picking_id = ?
+         )
+         ORDER BY lpn_code`,
+      )
+      .all(this.workspaceId, this.workspaceId, pickingId) as unknown as PickingLpnRow[];
+    const byLine = new Map<string, { lpnId: string; lpnCode: string; batchNo: string; quantity: number }[]>();
+    for (const take of takes) {
+      const list = byLine.get(take.line_id) ?? [];
+      list.push({
+        lpnId: take.lpn_id,
+        lpnCode: take.lpn_code,
+        batchNo: take.batch_no,
+        quantity: take.quantity,
+      });
+      byLine.set(take.line_id, list);
+    }
+    return rows.map((row) => lineRowToRecord(row, byLine.get(row.id) ?? []));
   }
 
   /** 这一行拆开的实绩。没有记录时关单回退到行上的单个实拣桶。 */

@@ -8,7 +8,7 @@ import { normalizeBaseUrl, requestUrl, usesDevProxy } from '../src/url.js';
 import { nextDelayMs } from '../src/watch.js';
 
 /**
- * 壳的纯逻辑。写端口只许健康检查、收货修订、收货转移和上架。屏幕开待收货、待上架和管理看板。
+ * 壳的纯逻辑。写端口只许健康检查、收货、上架、拣货录入和关单、盘点录入。屏幕开待收货、待上架、拣货、盘点和管理看板。
  */
 
 function memoryStore(initial = ''): KeyValueStore & { raw: string } {
@@ -49,11 +49,18 @@ describe('地址', () => {
 });
 
 describe('写端口', () => {
-  it('只放行健康检查、收货和上架', () => {
+  it('只放行健康检查、收货、上架、拣货和盘点录入', () => {
     expect(isFieldWritePath('/api/health')).toBe(true);
     expect(isFieldWritePath('/api/orders/IN-1/transition')).toBe(true);
     expect(isFieldWritePath('/api/orders/IN-1/revise')).toBe(true);
     expect(isFieldWritePath('/api/orders/IN-1/putaway')).toBe(true);
+    expect(isFieldWritePath('/api/pickings/P-1/pick')).toBe(true);
+    expect(isFieldWritePath('/api/pickings/P-1/close')).toBe(true);
+    expect(isFieldWritePath('/api/stocktakes/S-1/count')).toBe(true);
+    expect(isFieldWritePath('/api/stocktakes/S-1/close')).toBe(false);
+    expect(isFieldWritePath('/api/stocktakes/S-1/cancel')).toBe(false);
+    expect(isFieldWritePath('/api/pickings/P-1/cancel')).toBe(false);
+    expect(isFieldWritePath('/api/pickings/P-1/pick?x=1')).toBe(false);
     expect(isFieldWritePath('/api/orders/IN-1/putaway?x=1')).toBe(false);
     expect(isFieldWritePath('/api/orders/IN-1/transition?x=1')).toBe(false);
     expect(isFieldWritePath('/api/tools/wms.order.transition/invoke')).toBe(false);
@@ -130,12 +137,14 @@ describe('偏好与屏幕', () => {
     expect(storage.raw).not.toContain('password');
   });
 
-  it('打开待收货、待上架、管理看板和单据下钻', () => {
+  it('打开待收货、待上架、拣货、盘点、管理看板和单据下钻', () => {
     expect(Object.entries(FIELD_SCREENS).filter(([, open]) => open).map(([id]) => id)).toEqual([
       'receive',
       'putaway',
       'manageBoard',
       'manageOrders',
+      'pick',
+      'stocktake',
     ]);
     expect(screenOpen('receive')).toBe(true);
     expect(screenOpen('putaway')).toBe(true);

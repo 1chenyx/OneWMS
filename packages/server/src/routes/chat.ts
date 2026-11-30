@@ -3,6 +3,7 @@ import { streamSSE } from 'hono/streaming';
 import {
   OLLAMA_DEFAULT_BASE_URL,
   CONTEXT_BUDGET,
+  agentToolCatalog,
   createAgentFromDef,
   createVercelLlmProvider,
   readAgentDefs,
@@ -17,7 +18,7 @@ import type { AiModelProfile } from '../ai-config-store.js';
 import type { Context } from 'hono';
 import type { AppContext } from '../context.js';
 import type { PublicUser } from '../rbac/auth-store.js';
-import { rbacEnabled } from '../rbac/auth-middleware.js';
+import { platformActorTrusted, rbacEnabled } from '../rbac/auth-middleware.js';
 import { hasPermission } from '../rbac/permissions.js';
 import {
   attachmentSessionTools,
@@ -176,8 +177,20 @@ function providerForProfile(
 
 const INTEGRATION_ACTOR_TOOLS = new Set(['integration.propose', 'integration.code.bind', 'integration.code.unbind']);
 
+/**
+ * 平台已经验过会话。只读用户即使选了通用助手，模型也看不见写工具。
+ * 作业员看不见改仓库配置和改对接的工具。确认请求另查角色，不看这份清单。
+ */
+function toolsForPlatformRole(ctx: AppContext, role: string, tools: readonly string[]): string[] {
+  if (role === 'owner' || role === 'admin') return [...tools];
+  if (role === 'clerk') return tools.filter((id) => id !== 'profile.propose' && !INTEGRATION_ACTOR_TOOLS.has(id));
+  const write = new Set(ctx.ws.tools.list().filter((tool) => tool.permission === 'write').map((tool) => tool.id));
+  return tools.filter((id) => !write.has(id));
+}
+
 /** rbac 停用时原样返回。启用时，仓库配置和对接配置各看各的权限。 */
 function toolsAllowedForUser(ctx: AppContext, c: Context, tools: readonly string[]): string[] {
+  if (platformActorTrusted()) return toolsForPlatformRole(ctx, c.req.header('x-one-role')?.trim() ?? '', tools);
   if (!rbacEnabled(ctx)) return [...tools];
   const user = c.get('authUser') as PublicUser | undefined;
   const grants = user ? (ctx.auth.getRole(user.roleId)?.grants ?? []) : [];
@@ -409,7 +422,7 @@ export function chatRoutes(ctx: AppContext): Hono {
       const prefetched = ctx.memory.sections
         .matchSections(userText, 2)
         .map((s) => ({ title: s.title, sectionKey: s.sectionKey, bodyMd: s.bodyMd }));
-      const catalog = ctx.ws.tools.list();
+      const catalog = agentToolCatalog(ctx.ws);
       // 启用角色之后，对话里的配置工具再按人的授权收一次。助手定义给了，人没有，模型也看不见。
       const defForRun = { ...def, tools: toolsAllowedForUser(ctx, c, def.tools) };
       const allowApply = defForRun.tools.some((id) => {

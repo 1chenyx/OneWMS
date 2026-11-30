@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { OneCore } from '@one/core';
 import { WmsDomain } from '../src/index.js';
 import { ORDER_TRANSITIONS } from '../src/state/order-state-machine.js';
+import { inboundQcResultPatch } from '../src/state/qc-result.js';
 
 /**
  * 模块化种子（M4 默认 Profile 种子 → M6 manifest 驱动安装）：
@@ -37,9 +38,9 @@ describe('默认 Profile 种子', () => {
     expect(snapshot.schema.entities.sku.extensions.every((f) => f.visible && f.providedBy === 'core.wms')).toBe(true);
 
     // 流程骨架与 M2 硬编码状态机逐条一致（已知临时状态：M6 前配置面≠行为权威）
-    // core.wms + putaway + reversal + partial + reservation + return + asn + replenish + warehouse + zone + serial + lpn + picking + qc + wave + pack + load + review + report + price + scenario + rbac（22 个模块各一条 config.change）
-    // + rbac 默认停用（#installOptIn 首次安装后顺手打一条 enabled=false，再一条 config.change）= 23
-    expect(snapshot.version).toBe(23);
+    // core.wms + putaway + reversal + partial + reservation + return + asn + replenish + warehouse + zone + serial + lpn + picking + qc + wave + pack + load + review + report + price + scenario + carrier + release + gs1 + packaging + rbac（26 个模块各一条 config.change）
+    // + rbac 默认停用（#installOptIn 首次安装后顺手打一条 enabled=false，再一条 config.change）= 27
+    expect(snapshot.version).toBe(27);
     const { inbound, outbound } = snapshot.workflows;
     expect(inbound.states[0].id).toBe('created'); // states[0] = 初始态约定
     // inbound = 基础转移（received→done 仅在上架关闭时）+ putaway 贡献
@@ -68,6 +69,8 @@ describe('默认 Profile 种子', () => {
       { from: 'announced', to: 'received', effect: 'increase', providedBy: 'module.asn' },
       { from: 'announced', to: 'canceled', effect: 'none', providedBy: 'module.asn' },
       { from: 'received', to: 'inspected', when: 'module.qc.enabled', effect: 'none', providedBy: 'module.qc' },
+      { from: 'received', to: 'qc_failed', when: 'module.qc.enabled', effect: 'none', providedBy: 'module.qc' },
+      { from: 'qc_failed', to: 'canceled', effect: 'decrease', providedBy: 'module.qc' },
       { from: 'inspected', to: 'putaway', when: 'module.putaway.enabled', providedBy: 'module.qc' },
       { from: 'inspected', to: 'done', when: '!module.putaway.enabled', providedBy: 'module.qc' },
     ]);
@@ -113,6 +116,22 @@ describe('默认 Profile 种子', () => {
       { from: 'reviewed', to: 'packed', when: 'module.pack.enabled', effect: 'none', providedBy: 'module.review' },
       { from: 'reviewed', to: 'loaded', when: 'module.load.enabled', effect: 'none', providedBy: 'module.review' },
       { from: 'reviewed', to: 'shipped', providedBy: 'module.review' },
+      {
+        from: 'created',
+        to: 'pending_release',
+        when: 'module.release.enabled',
+        effect: 'none',
+        providedBy: 'module.release',
+      },
+      { from: 'pending_release', to: 'released', effect: 'none', providedBy: 'module.release' },
+      { from: 'pending_release', to: 'canceled', effect: 'none', providedBy: 'module.release' },
+      { from: 'released', to: 'picking', when: 'module.picking.enabled', effect: 'check', providedBy: 'module.release' },
+      { from: 'released', to: 'waved', when: 'module.wave.enabled', effect: 'none', providedBy: 'module.release' },
+      { from: 'released', to: 'shipped', when: '!module.picking.enabled', providedBy: 'module.release' },
+      { from: 'released', to: 'canceled', effect: 'none', providedBy: 'module.release' },
+      { from: 'released', to: 'reviewed', when: 'module.review.enabled', effect: 'none', providedBy: 'module.release' },
+      { from: 'released', to: 'packed', when: 'module.pack.enabled', effect: 'none', providedBy: 'module.release' },
+      { from: 'released', to: 'loaded', when: 'module.load.enabled', effect: 'none', providedBy: 'module.release' },
     ]);
     expect(outbound.states.find((s) => s.id === 'picked')).toMatchObject({
       label: '已拣货',
@@ -142,12 +161,44 @@ describe('默认 Profile 种子', () => {
     expect(snapshot.modules['module.review']).toMatchObject({ enabled: true, version: '0.1.0' });
     expect(snapshot.modules['module.report']).toMatchObject({ enabled: true, version: '0.1.0' });
     expect(snapshot.modules['module.price']).toMatchObject({ enabled: true, version: '0.1.0' });
+    expect(snapshot.modules['module.carrier']).toMatchObject({
+      enabled: true,
+      version: '0.1.0',
+      settings: { requireCarrierOnShip: false },
+    });
+    expect(snapshot.modules['module.release']).toMatchObject({
+      enabled: true,
+      version: '0.1.0',
+      settings: { autoRelease: false, partialRelease: false, excludeLocations: [] },
+    });
+    expect(snapshot.modules['module.gs1']).toMatchObject({
+      enabled: true,
+      version: '0.1.0',
+      settings: { aiIdentifiers: ['01', '10', '17', '37'] },
+    });
+    expect(snapshot.modules['module.packaging']).toMatchObject({
+      enabled: true,
+      version: '0.1.0',
+      settings: { suggestCarton: false },
+    });
     expect(inbound.states.find((s) => s.id === 'announced')?.providedBy).toBe('module.asn');
     expect(inbound.states.find((s) => s.id === 'inspected')).toMatchObject({ label: '已质检', providedBy: 'module.qc' });
+    expect(inbound.states.find((s) => s.id === 'qc_failed')).toMatchObject({
+      label: '质检不合格',
+      providedBy: 'module.qc',
+    });
     expect(outbound.states.find((s) => s.id === 'waved')).toMatchObject({ label: '已组波', providedBy: 'module.wave' });
     expect(outbound.states.find((s) => s.id === 'packed')).toMatchObject({ label: '已打包', providedBy: 'module.pack' });
     expect(outbound.states.find((s) => s.id === 'loaded')).toMatchObject({ label: '已装车', providedBy: 'module.load' });
     expect(outbound.states.find((s) => s.id === 'reviewed')).toMatchObject({ label: '已复核', providedBy: 'module.review' });
+    expect(outbound.states.find((s) => s.id === 'pending_release')).toMatchObject({
+      label: '待释放',
+      providedBy: 'module.release',
+    });
+    expect(outbound.states.find((s) => s.id === 'released')).toMatchObject({
+      label: '已释放',
+      providedBy: 'module.release',
+    });
     core.close();
   });
 
@@ -159,14 +210,14 @@ describe('默认 Profile 种子', () => {
     const first = OneCore.open(dbPath);
     const ws1 = WmsDomain.attach(first).workspace('ws-reopen');
     const events1 = ws1.events.count();
-    expect(ws1.profile.getSnapshot().version).toBe(23);
+    expect(ws1.profile.getSnapshot().version).toBe(27);
     first.close();
 
     // 新进程打开同一库：种子事件已存在（hasHistory），不再装载
     const second = OneCore.open(dbPath);
     const ws2 = WmsDomain.attach(second).workspace('ws-reopen');
     expect(ws2.events.count()).toBe(events1);
-    expect(ws2.profile.getSnapshot().version).toBe(23);
+    expect(ws2.profile.getSnapshot().version).toBe(27);
     second.close();
   });
 
@@ -197,7 +248,53 @@ describe('默认 Profile 种子', () => {
     expect(ws.fields.get('sku', 'spec')!.visible).toBe(false);
     // 纯字段变更走注册表事件（1 条 visibility_changed），不落 config.change
     expect(ws.events.count()).toBe(eventsBefore + 1);
-    expect(ws.profile.getSnapshot().version).toBe(23); // 二十二个模块种子，未被慢通道改变
+    expect(ws.profile.getSnapshot().version).toBe(27); // 二十六个模块种子，未被慢通道改变
     core.close();
+  });
+});
+
+describe('质检不合格补丁', () => {
+  it('老库只有已质检边时补上不合格和取消', () => {
+    const patch = inboundQcResultPatch({
+      states: [
+        { id: 'received', label: '已收货' },
+        { id: 'inspected', label: '已质检' },
+      ],
+      transitions: [{ from: 'received', to: 'inspected', when: 'module.qc.enabled', effect: 'none' }],
+    });
+    expect(patch).toEqual([
+      {
+        op: 'add',
+        path: '/workflows/inbound/states/-',
+        value: { id: 'qc_failed', label: '质检不合格', providedBy: 'module.qc' },
+      },
+      {
+        op: 'replace',
+        path: '/workflows/inbound/transitions',
+        value: [
+          { from: 'received', to: 'inspected', when: 'module.qc.enabled', effect: 'none' },
+          {
+            from: 'received',
+            to: 'qc_failed',
+            when: 'module.qc.enabled',
+            effect: 'none',
+            providedBy: 'module.qc',
+          },
+          { from: 'qc_failed', to: 'canceled', effect: 'decrease', providedBy: 'module.qc' },
+        ],
+      },
+    ]);
+  });
+
+  it('不合格和取消两条边都在时不再补', () => {
+    expect(
+      inboundQcResultPatch({
+        states: [{ id: 'qc_failed', label: '质检不合格' }],
+        transitions: [
+          { from: 'received', to: 'qc_failed', when: 'module.qc.enabled', effect: 'none', providedBy: 'module.qc' },
+          { from: 'qc_failed', to: 'canceled', effect: 'decrease', providedBy: 'module.qc' },
+        ],
+      }),
+    ).toBeNull();
   });
 });

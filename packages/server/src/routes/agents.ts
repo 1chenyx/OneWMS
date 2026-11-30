@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { AGENT_CATALOG_REVISION, AI_MODULE_ID, readAgentDefs } from '@one/ai';
+import { AGENT_CATALOG_REVISION, AI_MODULE_ID, agentToolCatalog, readAgentDefs } from '@one/ai';
 import type { AppContext } from '../context.js';
 import { resolveActor } from '../actor.js';
 
@@ -19,7 +19,7 @@ export function agentRoutes(ctx: AppContext): Hono {
     .get('/', (c) =>
       c.json({
         agents: readAgentDefs(ctx.ws),
-        tools: ctx.ws.tools.list().map(({ id, label, description, permission }) => ({
+        tools: agentToolCatalog(ctx.ws).map(({ id, label, description, permission }) => ({
           id,
           label,
           description,

@@ -14,6 +14,12 @@ export { SkuView, type SkuRecord } from './views/sku-view.js';
 export { ProductView, type ProductRecord } from './views/product-view.js';
 export { LocationView, type LocationRecord } from './views/location-view.js';
 export { WarehouseView, type WarehouseRecord } from './views/warehouse-view.js';
+export {
+  CarrierView,
+  type CarrierRecord,
+  type ShipmentRecord,
+  type ShipmentTrackRecord,
+} from './views/carrier-view.js';
 export { ZoneView, type ZoneRecord } from './views/zone-view.js';
 export { SerialView, type SerialRecord } from './views/serial-view.js';
 export { LpnView, type LpnRecord, type LpnLineRecord } from './views/lpn-view.js';
@@ -176,6 +182,7 @@ export { getReturnable } from './queries/return-queries.js';
 export { getReplenishment } from './queries/replenish-queries.js';
 export type { ReplenishmentSuggestion } from './queries/replenish-queries.js';
 export { listWarehouses, listWarehouseStock, presentDefaultLocation, presentLocation } from './queries/warehouse-queries.js';
+export { listCarriers, listShipments } from './queries/carrier-queries.js';
 export { listZones } from './queries/zone-queries.js';
 export type { ZoneListRow } from './queries/zone-queries.js';
 export { getProduct, listProducts, withProductCode, withSkuCount } from './queries/product-queries.js';
@@ -331,6 +338,13 @@ export {
   WarehouseDisabledError,
   WarehouseAlreadyExistsError,
   WarehouseNotFoundError,
+  CarrierDisabledError,
+  CarrierAlreadyExistsError,
+  CarrierNotFoundError,
+  CarrierServiceTypeError,
+  CarrierOrderError,
+  CarrierRequiredError,
+  ShipmentNotFoundError,
   ZoneDisabledError,
   ZoneAlreadyExistsError,
   ZoneNotFoundError,
@@ -353,6 +367,7 @@ export {
   LpnAlreadyExistsError,
   LpnNotFoundError,
   LpnPackedError,
+  LpnPickError,
   PickingNotFoundError,
   PickingExistsError,
   PickingNotOpenError,
@@ -366,9 +381,24 @@ export {
   PickingRequiredError,
   PutawayRequiredError,
   QcRequiredError,
+  QcResultError,
   WaveRequiredError,
   WaveBatchRequiredError,
   WaveBatchPickError,
+  ReleaseDisabledError,
+  ReleaseRequiredError,
+  ReleaseRunRequiredError,
+  ReleaseShortError,
+  ReleaseStateError,
+  ReleaseOrderError,
+  ReleasePartialError,
+  Gs1DisabledError,
+  Gs1ExistsError,
+  Gs1CodeError,
+  Gs1BarcodeConflictError,
+  PackagingDisabledError,
+  PackagingLevelError,
+  PackagingCartonError,
   WaveDisabledError,
   WaveNotFoundError,
   WaveExistsError,
@@ -390,5 +420,5 @@ export {
   ScrapExistsError,
   ScrapStateError,
   ScrapNoLinesError,
-  SerialManagedNotSupportedError,
+  StocktakeLocationLockedError,
 } from './errors.js';

@@ -9,11 +9,13 @@ import {
   usePickPickingLine,
   usePickings,
   useProfileSnapshot,
+  useSkus,
 } from '../api/hooks';
 import { ApiError } from '../api/client';
-import type { PickingLine } from '../api/client';
+import type { PickingLine, Sku } from '../api/client';
 import PageHeader from './PageHeader';
 import { fmtQty } from '../lib/format';
+import { breakPacks } from '../lib/pack';
 
 /**
  * 拣货详情。列表上不能直接拣，数量、库位和批次在这里按行确认。
@@ -23,6 +25,8 @@ export default function PickingDetail({ pickingNo, onBack }: { pickingNo: string
   const { message, modal } = AntApp.useApp();
   const snapshot = useProfileSnapshot();
   const partialOn = snapshot.data?.modules['module.partial']?.enabled === true;
+  const packagingOn = snapshot.data?.modules['module.packaging']?.enabled === true;
+  const { data: skuRows } = useSkus();
   const { data: pickings, isLoading } = usePickings();
   const picking = (pickings ?? []).find((row) => row.pickingNo === pickingNo);
   const close = useClosePicking();
@@ -78,7 +82,7 @@ export default function PickingDetail({ pickingNo, onBack }: { pickingNo: string
     <div className="app-fill" style={{ display: 'flex', flexDirection: 'column', gap: 16, flex: 1, minHeight: 0, overflow: 'auto' }}>
       <PageHeader
         title={`拣货 ${picking.pickingNo}`}
-        subtitle="在这里逐行确认实拣。一行可以拆成多桶。关单后出库单进入已拣货，库存按实拣扣减。"
+        subtitle="在这里逐行确认实拣。一行可以拆成多桶。数量能凑成整托时按托确认，关单会把托上的货出掉。"
         extra={
           <>
             <Button icon={<ArrowLeftOutlined />} onClick={onBack}>
@@ -113,13 +117,32 @@ export default function PickingDetail({ pickingNo, onBack }: { pickingNo: string
         <Alert type="info" showIcon message="短发开着。可以少拣，但每一行都要先确认，没点过的行不能关成 0。" />
       ) : null}
       {picking.lines.map((line) => (
-        <LineCard key={`${line.id}:${line.pickedQty}`} line={line} open={open} pickingNo={picking.pickingNo} />
+        <LineCard
+          key={`${line.id}:${line.pickedQty}`}
+          line={line}
+          open={open}
+          pickingNo={picking.pickingNo}
+          packagingOn={packagingOn}
+          skus={skuRows ?? []}
+        />
       ))}
     </div>
   );
 }
 
-function LineCard({ line, open, pickingNo }: { line: PickingLine; open: boolean; pickingNo: string }) {
+function LineCard({
+  line,
+  open,
+  pickingNo,
+  packagingOn,
+  skus,
+}: {
+  line: PickingLine;
+  open: boolean;
+  pickingNo: string;
+  packagingOn: boolean;
+  skus: Sku[];
+}) {
   const { message } = AntApp.useApp();
   const pick = usePickPickingLine();
   const { data: locationRows } = useLocations();
@@ -140,6 +163,57 @@ function LineCard({ line, open, pickingNo }: { line: PickingLine; open: boolean;
         .slice(0, 6),
     [buckets, line.skuCode],
   );
+  const packHint = useMemo(() => {
+    if (!packagingOn) return null;
+    const sku = skus.find((row) => row.skuCode === line.skuCode);
+    if (!sku) return null;
+    const levels =
+      sku.packLevels && sku.packLevels.length > 0
+        ? sku.packLevels.map((level) => ({ name: level.name, qtyPerLevel: level.qtyPerLevel }))
+        : (sku.packages ?? []).map((pkg) => ({ name: pkg.unit, qtyPerLevel: pkg.ratio }));
+    return breakPacks(line.qtyToPick, line.unit, levels);
+  }, [packagingOn, skus, line.skuCode, line.qtyToPick, line.unit]);
+
+  const [otherPallets, setOtherPallets] = useState('');
+
+  const submitPallets = async (lpnCodes: string[]) => {
+    if (lpnCodes.length === 0) return;
+    try {
+      const result = await pick.mutateAsync({
+        pickingNo,
+        body: {
+          orderNo: line.orderNo,
+          skuCode: line.skuCode,
+          suggestedBatchNo: line.suggestedBatchNo,
+          pickedQty: line.qtyToPick,
+          lpnCodes,
+        },
+      });
+      const picked = result.lpnCodes?.length ? result.lpnCodes.join('、') : lpnCodes.join('、');
+      message.success(`${line.skuCode} 已按托拣 ${picked}`);
+      setOtherPallets('');
+    } catch (error) {
+      message.error(error instanceof ApiError ? error.message : `录入失败：${String(error)}`);
+    }
+  };
+
+  const submitOtherPallets = () => {
+    const lpnCodes: string[] = [];
+    for (const part of otherPallets.split(/[\s,，、]+/)) {
+      const code = part.trim();
+      if (!code) continue;
+      if (lpnCodes.some((item) => item.toLowerCase() === code.toLowerCase())) {
+        message.warning(`托盘 ${code} 写了两次`);
+        return;
+      }
+      lpnCodes.push(code);
+    }
+    if (lpnCodes.length === 0) {
+      message.warning('先写要换的托盘号');
+      return;
+    }
+    void submitPallets(lpnCodes);
+  };
 
   const submit = async () => {
     if (over) {
@@ -202,7 +276,28 @@ function LineCard({ line, open, pickingNo }: { line: PickingLine; open: boolean;
         建议 <Typography.Text code>{line.suggestedLocationCode}</Typography.Text>
         <span style={{ margin: '0 8px' }}>/</span>
         <Typography.Text code>{line.suggestedBatchNo}</Typography.Text>
+        {line.suggestedLpns && line.suggestedLpns.length > 0 ? (
+          <span style={{ marginLeft: 8 }}>
+            按托{' '}
+            {line.suggestedLpns.map((pallet) => (
+              <Tag key={pallet.lpnCode} style={{ fontFamily: 'monospace' }}>
+                {pallet.lpnCode} × {fmtQty(pallet.quantity, line.unit)}
+              </Tag>
+            ))}
+          </span>
+        ) : null}
       </div>
+      {packHint ? <div style={{ marginBottom: 8 }}>整箱建议 {packHint}</div> : null}
+      {line.lpns && line.lpns.length > 0 ? (
+        <div style={{ marginBottom: 8 }}>
+          已按托{' '}
+          {line.lpns.map((pallet) => (
+            <Tag key={`${pallet.lpnCode}-${pallet.batchNo}`} color="blue" style={{ fontFamily: 'monospace' }}>
+              {pallet.lpnCode} × {fmtQty(pallet.quantity, line.unit)}
+            </Tag>
+          ))}
+        </div>
+      ) : null}
       {hints.length > 0 ? (
         <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
           可拣：
@@ -264,6 +359,28 @@ function LineCard({ line, open, pickingNo }: { line: PickingLine; open: boolean;
             >
               再加一桶
             </Button>
+            {line.suggestedLpns && line.suggestedLpns.length > 0 ? (
+              <>
+                <Button
+                  aria-label="按托拣"
+                  loading={pick.isPending}
+                  onClick={() => void submitPallets((line.suggestedLpns ?? []).map((pallet) => pallet.lpnCode))}
+                >
+                  按托拣
+                </Button>
+                <Input
+                  aria-label="换用托盘"
+                  placeholder="换别的托盘号"
+                  style={{ width: 160 }}
+                  value={otherPallets}
+                  onChange={(event) => setOtherPallets(event.target.value)}
+                  onPressEnter={submitOtherPallets}
+                />
+                <Button aria-label="改用这托" loading={pick.isPending} onClick={submitOtherPallets}>
+                  改用这托
+                </Button>
+              </>
+            ) : null}
             <Button type="primary" loading={pick.isPending} disabled={over} onClick={() => void submit()}>
               确认这行
             </Button>

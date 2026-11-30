@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
-import { App as AntApp, AutoComplete, Form, Input, InputNumber, Modal, Select, Space, Switch, Typography } from 'antd';
+import { App as AntApp, AutoComplete, Button, Form, Input, InputNumber, Modal, Select, Space, Switch, Typography } from 'antd';
 import type { ReactNode } from 'react';
 import type { FieldExtension } from '@one/core';
-import { useCreateSku, useNextNumber, useProducts, useProfileSnapshot, useUpdateSku } from '../api/hooks';
+import { useCreateSku, useGs1Bind, useNextNumber, usePackagingSet, useProducts, useProfileSnapshot, useUpdateSku } from '../api/hooks';
 import { ApiError } from '../api/client';
 import type { Sku, SkuPackage } from '../api/client';
 import { filledCode, useSeededField } from './use-seeded-code';
@@ -33,6 +33,14 @@ export default function SkuFormModal({
   const snapshot = useProfileSnapshot();
   const serialOn = snapshot.data?.modules['module.serial']?.enabled === true;
   const priceOn = snapshot.data?.modules['module.price']?.enabled === true;
+  const gs1On = snapshot.data?.modules['module.gs1']?.enabled === true;
+  const packagingOn = snapshot.data?.modules['module.packaging']?.enabled === true;
+  const bindGtin = useGs1Bind();
+  const setPack = usePackagingSet();
+  const [gtinText, setGtinText] = useState('');
+  const [qtyPerCode, setQtyPerCode] = useState(1);
+  const [extraGtins, setExtraGtins] = useState<{ gtin: string; qtyPerCode: number }[]>([]);
+  const [packDrafts, setPackDrafts] = useState<PackDraft[]>([]);
   const create = useCreateSku();
   const update = useUpdateSku();
   const editing = sku != null;
@@ -104,6 +112,109 @@ export default function SkuFormModal({
     }
     return rows;
   }, [products.data, editing, sku]);
+
+  useEffect(() => {
+    setGtinText('');
+    setQtyPerCode(1);
+    setExtraGtins([]);
+  }, [open, sku?.id]);
+
+  const packSignature = !sku
+    ? ''
+    : [
+        sku.id,
+        (sku.packages ?? []).map((pkg) => `${pkg.unit}:${pkg.ratio}`).join(','),
+        (sku.packLevels ?? [])
+          .map((level) =>
+            [
+              level.name,
+              level.qtyPerLevel,
+              level.barcode ?? '',
+              level.lengthMm ?? '',
+              level.widthMm ?? '',
+              level.heightMm ?? '',
+              level.weightG ?? '',
+            ].join(':'),
+          )
+          .join(','),
+      ].join('|');
+
+  useEffect(() => {
+    if (!open || !sku) {
+      setPackDrafts([]);
+      return;
+    }
+    const saved = new Map((sku.packLevels ?? []).map((level) => [level.name, level]));
+    setPackDrafts(
+      (sku.packages ?? []).map((pkg) => {
+        const level = saved.get(pkg.unit);
+        return {
+          name: pkg.unit,
+          qtyPerLevel: pkg.ratio,
+          barcode: level?.barcode ?? '',
+          lengthMm: level?.lengthMm ?? null,
+          widthMm: level?.widthMm ?? null,
+          heightMm: level?.heightMm ?? null,
+          weightG: level?.weightG ?? null,
+        };
+      }),
+    );
+  }, [open, packSignature]);
+
+  const savePack = (clear: boolean) => {
+    if (!sku) return;
+    setPack.mutate(
+      {
+        skuCode: sku.skuCode,
+        levels: clear
+          ? []
+          : packDrafts.map((row) => ({
+              name: row.name,
+              qtyPerLevel: row.qtyPerLevel,
+              barcode: row.barcode.trim() || null,
+              l: row.lengthMm,
+              w: row.widthMm,
+              h: row.heightMm,
+              weight: row.weightG,
+            })),
+      },
+      {
+        onSuccess: () => message.success(clear ? '包装尺寸已清空' : '包装尺寸已登记'),
+        onError: (err) => message.error(err instanceof ApiError ? err.message : '登记失败'),
+      },
+    );
+  };
+
+  const patchPack = (name: string, patch: Partial<PackDraft>) => {
+    setPackDrafts((prev) => prev.map((row) => (row.name === name ? { ...row, ...patch } : row)));
+  };
+
+  const listedGtins = useMemo(() => {
+    const base = sku?.gtins ?? [];
+    const seen = new Set(base.map((row) => row.gtin));
+    return [...base, ...extraGtins.filter((row) => !seen.has(row.gtin))];
+  }, [sku?.gtins, extraGtins]);
+
+  const registerGtin = () => {
+    if (!editing || !sku) return;
+    const gtin = gtinText.trim();
+    if (!gtin) {
+      message.warning('先填写 GTIN');
+      return;
+    }
+    bindGtin.mutate(
+      { skuCode: sku.skuCode, gtin, qtyPerCode },
+      {
+        onSuccess: (saved) => {
+          setExtraGtins((prev) => [...prev, { gtin: saved.gtin, qtyPerCode: saved.qtyPerCode }]);
+          setGtinText('');
+          setQtyPerCode(1);
+          message.success(`${saved.gtin} 已登记`);
+        },
+        onError: (err) => message.error(err instanceof ApiError ? err.message : '登记失败'),
+      },
+    );
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -411,6 +522,88 @@ export default function SkuFormModal({
               </Space>
             </Form.Item>
           ) : null}
+          {packagingOn ? (
+            <div>
+              <Typography.Text>包装尺寸</Typography.Text>
+              <div className="sku-editor-section-hint">
+                尺寸按已保存的包装换算登记。改了换算要先保存商品。长宽高是毫米，毛重是克。关掉模块后，已登记的尺寸还在。
+              </div>
+              {!editing || !sku ? (
+                <Typography.Text type="secondary">先保存商品</Typography.Text>
+              ) : (sku.packages ?? []).length === 0 ? (
+                <Typography.Text type="secondary">先在计量里写好包装换算，再登记尺寸。</Typography.Text>
+              ) : (
+                <Space direction="vertical" size={8} style={{ display: 'flex', marginTop: 8 }}>
+                  {packDrafts.map((row) => (
+                    <Space key={row.name} size={8} wrap align="baseline">
+                      <Typography.Text style={{ display: 'inline-block', minWidth: 72 }}>
+                        {row.name} = {row.qtyPerLevel}
+                        {sku.unit ? ` ${sku.unit}` : ''}
+                      </Typography.Text>
+                      <Input
+                        aria-label={`${row.name}条码`}
+                        value={row.barcode}
+                        placeholder="条码，可空"
+                        style={{ width: 140 }}
+                        onChange={(event) => patchPack(row.name, { barcode: event.target.value })}
+                        onKeyDown={blockEnter}
+                      />
+                      <InputNumber
+                        aria-label={`${row.name}长`}
+                        value={row.lengthMm}
+                        min={1}
+                        precision={0}
+                        placeholder="长"
+                        style={{ width: 88 }}
+                        onChange={(value) => patchPack(row.name, { lengthMm: typeof value === 'number' ? value : null })}
+                        onKeyDown={blockEnter}
+                      />
+                      <InputNumber
+                        aria-label={`${row.name}宽`}
+                        value={row.widthMm}
+                        min={1}
+                        precision={0}
+                        placeholder="宽"
+                        style={{ width: 88 }}
+                        onChange={(value) => patchPack(row.name, { widthMm: typeof value === 'number' ? value : null })}
+                        onKeyDown={blockEnter}
+                      />
+                      <InputNumber
+                        aria-label={`${row.name}高`}
+                        value={row.heightMm}
+                        min={1}
+                        precision={0}
+                        placeholder="高"
+                        style={{ width: 88 }}
+                        onChange={(value) => patchPack(row.name, { heightMm: typeof value === 'number' ? value : null })}
+                        onKeyDown={blockEnter}
+                      />
+                      <InputNumber
+                        aria-label={`${row.name}毛重`}
+                        value={row.weightG}
+                        min={1}
+                        precision={0}
+                        placeholder="克"
+                        style={{ width: 96 }}
+                        onChange={(value) => patchPack(row.name, { weightG: typeof value === 'number' ? value : null })}
+                        onKeyDown={blockEnter}
+                      />
+                    </Space>
+                  ))}
+                  <Space>
+                    <Button htmlType="button" loading={setPack.isPending} onClick={() => savePack(false)}>
+                      {(sku.packLevels ?? []).length > 0 ? '保存包装尺寸' : '登记'}
+                    </Button>
+                    {(sku.packLevels ?? []).length > 0 ? (
+                      <Button htmlType="button" onClick={() => savePack(true)}>
+                        清空
+                      </Button>
+                    ) : null}
+                  </Space>
+                </Space>
+              )}
+            </div>
+          ) : null}
         </EditorSection>
 
         <EditorSection title="扫码和库存">
@@ -435,6 +628,59 @@ export default function SkuFormModal({
               >
                 <Switch />
               </Form.Item>
+            ) : null}
+            {gs1On ? (
+              <div className="sku-editor-span">
+                <Typography.Text>GTIN</Typography.Text>
+                <div className="sku-editor-section-hint">扫到这个码时按每码件数折成基本单位。关掉模块后，已登记的码还在。</div>
+                {!editing ? (
+                  <Typography.Text type="secondary">先保存商品，再登记 GTIN。</Typography.Text>
+                ) : (
+                  <>
+                    {listedGtins.length === 0 ? (
+                      <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
+                        还没有登记的码。
+                      </Typography.Paragraph>
+                    ) : (
+                      <ul style={{ margin: '8px 0', paddingLeft: 18 }}>
+                        {listedGtins.map((row) => (
+                          <li key={row.gtin}>
+                            <Typography.Text code>{row.gtin}</Typography.Text>
+                            {` · 每码 ${row.qtyPerCode}`}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <Space wrap>
+                      <Input
+                        value={gtinText}
+                        placeholder="8、12、13 或 14 位"
+                        style={{ width: 220 }}
+                        onChange={(event) => setGtinText(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.key !== 'Enter') return;
+                          event.preventDefault();
+                          registerGtin();
+                        }}
+                      />
+                      <InputNumber
+                        min={0.001}
+                        value={qtyPerCode}
+                        addonBefore="每码件数"
+                        onChange={(value) => setQtyPerCode(typeof value === 'number' ? value : 1)}
+                        onKeyDown={(event) => {
+                          if (event.key !== 'Enter') return;
+                          event.preventDefault();
+                          registerGtin();
+                        }}
+                      />
+                      <Button htmlType="button" loading={bindGtin.isPending} onClick={registerGtin}>
+                        登记
+                      </Button>
+                    </Space>
+                  </>
+                )}
+              </div>
             ) : null}
           </div>
         </EditorSection>
@@ -489,6 +735,20 @@ function EditorSection({ title, hint, children }: { title: string; hint?: string
       {children}
     </section>
   );
+}
+
+interface PackDraft {
+  name: string;
+  qtyPerLevel: number;
+  barcode: string;
+  lengthMm: number | null;
+  widthMm: number | null;
+  heightMm: number | null;
+  weightG: number | null;
+}
+
+function blockEnter(event: { key: string; preventDefault: () => void }): void {
+  if (event.key === 'Enter') event.preventDefault();
 }
 
 function readPrice(value: unknown): number | null {

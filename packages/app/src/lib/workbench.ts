@@ -56,14 +56,19 @@ export function stagePage(lane: Lane, state: string, modules: ModuleFlags): Page
             : 'inbound';
       case 'inspected':
         return on(modules, 'module.putaway') ? 'putaway' : 'inbound';
+      case 'qc_failed':
+        return 'inbound';
       default:
         return undefined;
     }
   }
 
   switch (state) {
-    // 组波开着先组波；否则直接开拣货单；都没有就回出库单发货
+    case 'pending_release':
+      return on(modules, 'module.release') ? 'release' : 'outbound';
+    // 组波开着先组波；否则直接开拣货单；都没有就回出库单发货。已释放和已创建走同一段。
     case 'created':
+    case 'released':
     case 'waved':
       return on(modules, 'module.wave')
         ? 'wave'

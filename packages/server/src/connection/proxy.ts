@@ -22,7 +22,9 @@ export async function proxyPlatform(baseUrl: string, incoming: Request): Promise
     ...(hasBody ? { duplex: 'half' as const } : {}),
   });
   const out = new Headers();
-  const type = upstream.headers.get('content-type');
-  if (type) out.set('content-type', type);
+  for (const name of ['content-type', 'cache-control', 'x-accel-buffering'] as const) {
+    const value = upstream.headers.get(name);
+    if (value) out.set(name, value);
+  }
   return new Response(upstream.body, { status: upstream.status, headers: out });
 }

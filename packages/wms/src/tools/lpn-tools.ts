@@ -22,6 +22,7 @@ import {
 } from '../state/inventory-policy.js';
 import { assertLpnEnabled } from '../state/lpn-policy.js';
 import { planQuantitySerials, appendSerialPlans, serialEnabled } from '../state/serial-policy.js';
+import { assertLocationsNotCounting } from '../state/stocktake-lock.js';
 import { def, type WorkspaceResolver } from './tool-def.js';
 
 /**
@@ -272,6 +273,7 @@ export function createLpnTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
         : [];
       const fromCode = codeOfLocation(ws, lpn.locationId);
       const reason = `lpn:${lpn.lpnCode}`;
+      assertLocationsNotCounting(ws, [lpn.locationId, to.locationId]);
       ws.runAtomic(() => {
         ctx.appendEvent(WMS_EVENT_TYPES.lpnMoved, {
           lpnId: lpn.id,

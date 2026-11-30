@@ -30,6 +30,8 @@ export interface ModulePreview {
   enabled: boolean;
   /** 确认条贴在哪一处，流程页用「泳道:方块:模块」 */
   place: string;
+  /** 参数表单的确认文案。缺省时页面仍按开关结果写。 */
+  text?: string;
 }
 
 interface PendingReview extends ModulePreview {
@@ -68,38 +70,71 @@ export function useModuleReview(area: '流程' | '模块') {
   const nameOf = (id: string) => installed.find((item) => item.id === id)?.name ?? presentOf(id).name;
   const preview = pending ?? draft;
 
-  const start = async (moduleId: string, enabled: boolean, note: string, place: string) => {
+  const proposeReview = async (
+    moduleId: string,
+    preview: ModulePreview,
+    patch: { op: string; path: string; value?: unknown }[],
+    note: string,
+    spin: boolean,
+  ): Promise<boolean> => {
     const card = installed.find((item) => item.id === moduleId);
-    if (!snapshot || !card || card.system || pendingRef.current || reviewingRef.current) return;
-    if (card.enabled === enabled) return;
+    if (!snapshot || !card || card.system || pendingRef.current || reviewingRef.current) return false;
+    if (patch.length === 0) return false;
     const gen = reviewGen.current + 1;
     reviewGen.current = gen;
     reviewingRef.current = true;
-    setDraft({ moduleId, enabled, place });
-    setProposingId(moduleId);
+    setDraft(preview);
+    if (spin) setProposingId(moduleId);
     try {
       const result = await propose.mutateAsync({
-        patch: [{ op: 'replace', path: `/modules/${moduleId}/enabled`, value: enabled }],
+        patch,
         note: `${area}：${note}`,
       });
       if (reviewGen.current !== gen) {
         rejectRef.current(result.proposalId);
-        return;
+        return false;
       }
-      const next = { id: result.proposalId, moduleId, enabled, place, report: result.report };
+      const next = { id: result.proposalId, ...preview, report: result.report };
       pendingRef.current = next;
       setPending(next);
+      return true;
     } catch (error) {
       if (reviewGen.current === gen) {
         setDraft(null);
         message.error(error instanceof ApiError ? error.message : `提议失败：${String(error)}`);
       }
+      return false;
     } finally {
       if (reviewGen.current === gen) {
         reviewingRef.current = false;
         setProposingId(null);
       }
     }
+  };
+
+  const start = async (moduleId: string, enabled: boolean, note: string, place: string) => {
+    const card = installed.find((item) => item.id === moduleId);
+    if (!card || card.enabled === enabled) return;
+    await proposeReview(
+      moduleId,
+      { moduleId, enabled, place },
+      [{ op: 'replace', path: `/modules/${moduleId}/enabled`, value: enabled }],
+      note,
+      true,
+    );
+  };
+
+  /** 参数表单：每个改过的键一条 replace，仍等人在确认条上点生效。 */
+  const startPatch = async (
+    moduleId: string,
+    patch: { op: string; path: string; value?: unknown }[],
+    note: string,
+    place: string,
+    text: string,
+  ) => {
+    const card = installed.find((item) => item.id === moduleId);
+    if (!card) return false;
+    return proposeReview(moduleId, { moduleId, enabled: card.enabled, place, text }, patch, note, false);
   };
 
   const dismiss = () => {
@@ -142,6 +177,7 @@ export function useModuleReview(area: '流程' | '模块') {
     report: pending?.report,
     nameOf,
     start,
+    startPatch,
     dismiss,
     apply,
   };

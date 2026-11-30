@@ -24,6 +24,7 @@ import {
 import { bucketReservationNotice } from '../state/reservation.js';
 import { allocateCode } from '../numbering/allocate.js';
 import { assertStocktakeLines } from '../state/serial-policy.js';
+import { assertStocktakeScopeFree } from '../state/stocktake-lock.js';
 import { def, type WorkspaceResolver } from './tool-def.js';
 
 export function createStocktakeTools(resolveWorkspace: WorkspaceResolver): ToolDefinition[] {
@@ -35,7 +36,7 @@ export function createStocktakeTools(resolveWorkspace: WorkspaceResolver): ToolD
     id: 'wms.stocktake.create',
     label: '创建盘点单',
     description:
-      '创建一张盘点单，对指定范围（缺省全场）的库存做实盘核对。创建时立即按当前账面余量生成待盘明细行——每个有余量的 SKU×库位×批次桶一行，行上记录创建时点的账面快照（expectedQty）。locationCodes 是盘点范围的库位编码列表（可选；缺省或空数组 = 全场盘点，含默认库位 DEFAULT）；stocktakeNo 盘点单号（可选，不传或空着按编号规则 stocktake 生成）；note 备注（可选）。生命周期：创建后处于盘点中（created）→ wms.stocktake.count 逐桶录实盘数 → 全部录完后 wms.stocktake.close 关单（按差异自动调整库存）→ 或 wms.stocktake.cancel 取消（不调整库存）。范围外库位的录入会被拒绝。',
+      '创建一张盘点单，对指定范围（缺省全场）的库存做实盘核对。创建时立即按当前账面余量生成待盘明细行——每个有余量的 SKU×库位×批次桶一行，行上记录创建时点的账面快照（expectedQty）。locationCodes 是盘点范围的库位编码列表（可选；缺省或空数组 = 全场盘点，含默认库位 DEFAULT）；stocktakeNo 盘点单号（可选，不传或空着按编号规则 stocktake 生成）；note 备注（可选）。生命周期：创建后处于盘点中（created）→ wms.stocktake.count 逐桶录实盘数（不改库存）→ 全部录完后 wms.stocktake.close 关单（按差异自动调整库存）→ 或 wms.stocktake.cancel 取消（不调整库存）。未关单前，范围内库位不能收发、移库、上架、拣货关单、调拨或报损。和未关盘点重叠，或已有未关盘点时再开全场，都会拒绝。范围外库位的录入会被拒绝。',
     permission: 'write',
     parameters: {
       type: 'object',
@@ -63,6 +64,7 @@ export function createStocktakeTools(resolveWorkspace: WorkspaceResolver): ToolD
       if (ws.stocktakes.byNo(stocktakeNo)) {
         throw new StocktakeExistsError(stocktakeNo);
       }
+      assertStocktakeScopeFree(ws, locationIds);
       const stocktakeId = randomUUID();
       ctx.appendEvent(WMS_EVENT_TYPES.stocktakeCreated, {
         stocktakeId,

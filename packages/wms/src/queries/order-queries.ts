@@ -42,6 +42,11 @@ export interface OrderWithLines extends OrderRecord {
   partnerName: string | null;
   /** 原单号（module.return）。null = 普通出入库 */
   returnOfOrderNo: string | null;
+  /** 承运商。没有运单，或运单没挂承运商时不出现 */
+  carrierCode?: string;
+  carrierName?: string;
+  /** 运单号。没有时不出现 */
+  waybillNo?: string;
 }
 
 /** 明细行联查：skuId → skuCode/name/unit + partnerId → 编码/名称（经视图 API，不碰 SQL） */
@@ -70,12 +75,16 @@ export function withOrderLines(ws: WmsWorkspace, order: OrderRecord): OrderWithL
   });
   const partner = order.partnerId ? ws.partners.byId(order.partnerId) : undefined;
   const source = order.returnOfOrderId ? ws.orders.byId(order.returnOfOrderId) : undefined;
+  const shipment = ws.carriers.byOrderId(order.id);
+  const carrier = shipment?.carrierId ? ws.carriers.carrierById(shipment.carrierId) : undefined;
   return {
     ...order,
     lines,
     partnerCode: partner?.partnerCode ?? null,
     partnerName: partner?.name ?? null,
     returnOfOrderNo: source?.orderNo ?? null,
+    ...(carrier ? { carrierCode: carrier.carrierCode, carrierName: carrier.name } : {}),
+    ...(shipment?.waybillNo ? { waybillNo: shipment.waybillNo } : {}),
   };
 }
 

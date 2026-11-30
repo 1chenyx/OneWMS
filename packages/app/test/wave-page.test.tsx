@@ -8,7 +8,7 @@ import type { Order, WaveDetail, WaveSummary } from '../src/api/client';
 import WavePage from '../src/pages/WavePage';
 
 /**
- * 波次页把已创建的出库单收成一波，按库位加总，再整波生成拣货单。
+ * 波次页把已创建或已释放的出库单收成一波，按库位加总，再整波生成拣货单。
  */
 
 const createMock = vi.fn();
@@ -38,6 +38,8 @@ const orders: Order[] = [
   order('OUT-2', 'created', 'A-01'),
   order('OUT-TAKEN', 'created'),
   order('OUT-SHIP', 'shipped'),
+  order('OUT-REL', 'released'),
+  order('OUT-WAIT', 'pending_release'),
 ];
 
 const waves: WaveSummary[] = [
@@ -127,7 +129,7 @@ function renderPage() {
 }
 
 describe('波次页', () => {
-  it('待组波只留已创建且还没进波次的单，勾上后组成一波', async () => {
+  it('待组波留下已创建和已释放、还没进波次的单，勾上后组成一波', async () => {
     createMock.mockResolvedValue({ waveNo: 'WV-NEW', orderNos: ['OUT-1', 'OUT-2'] });
     const user = userEvent.setup();
     renderPage();
@@ -136,6 +138,8 @@ describe('波次页', () => {
     expect(within(waiting).getByText('OUT-2')).toBeInTheDocument();
     expect(within(waiting).queryByText('OUT-TAKEN')).not.toBeInTheDocument();
     expect(within(waiting).queryByText('OUT-SHIP')).not.toBeInTheDocument();
+    expect(within(waiting).getByText('OUT-REL')).toBeInTheDocument();
+    expect(within(waiting).queryByText('OUT-WAIT')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: '组成波次' })).toBeDisabled();
 
     const boxes = screen.getAllByRole('checkbox');

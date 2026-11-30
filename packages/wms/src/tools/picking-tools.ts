@@ -3,6 +3,8 @@ import { evalWhenCondition, type ToolDefinition } from '@one/core';
 import type { WmsWorkspace } from '../wms.js';
 import { DEFAULT_BATCH_NO, WMS_EVENT_TYPES, type PickingLinePayload } from '../events/catalog.js';
 import {
+  LpnDisabledError,
+  LpnPickError,
   OrderNotFoundError,
   PickingExistsError,
   PickingIncompleteError,
@@ -19,8 +21,21 @@ import { allocateCode } from '../numbering/allocate.js';
 import { allocateFromBuckets } from '../state/allocation.js';
 import { assertSubstitution, mergeBuckets, type PickBucket } from '../state/execution-policy.js';
 import { assertOutboundBuckets } from '../state/outbound-guards.js';
+import { lpnEnabled } from '../state/lpn-policy.js';
+import {
+  assertPalletSerials,
+  assertPalletsFitBuckets,
+  autoBindPallets,
+  coveredQty,
+  reloadPalletTakes,
+  resolveNamedPallets,
+  suggestPallets,
+  claimedPalletIds,
+  type PalletPiece,
+} from '../state/pallet-pick.js';
 import { assertZoneUse, orderZoneUse } from '../state/zone-use.js';
 import { appendSerialPlans, planPickingSerials } from '../state/serial-policy.js';
+import { assertLocationsNotCounting } from '../state/stocktake-lock.js';
 import { desiredReservationClaims, planReservationReleases, planReservationSync } from '../state/reservation.js';
 import {
   assertNonNegativeQty,
@@ -111,12 +126,14 @@ export function createPickingTools(resolveWorkspace: WorkspaceResolver): ToolDef
     /** 实拣批次（可选，缺省建议桶批次） */
     pickedBatchNo?: string;
     /** 一行拆成多桶。在场时覆盖这一行的实绩，pickedQty 要等于各桶之和 */
-    allocations?: { locationCode?: string; batchNo?: string; quantity: number }[];
+    allocations?: { locationCode?: string; batchNo?: string; quantity: number; lpnCode?: string }[];
+    /** 整托拣走这些托盘。不传则按数量自动凑整托。空数组表示只拣散货 */
+    lpnCodes?: string[];
   }> = {
     id: 'wms.picking.pick',
     label: '录入实拣',
     description:
-      '为拣货单一行录入实拣（不落库存流水，扣减发生在关单）。可以传 locationCode 和 pickedBatchNo 改一桶，或传 allocations 把一行拆成多桶。锁定的批次和库位不能换；没填的不受限。序列号和退货单的批次不能换。实拣当时就校验余量，并把占用改到实拣桶，没拣的部分仍占单据上的桶。明确拣 0 会放开占用。',
+      '为拣货单一行录入实拣（不落库存流水，扣减发生在关单）。可以传 locationCode 和 pickedBatchNo 改一桶，或传 allocations 把一行拆成多桶。lpnCodes 点名要整托拣走的托盘，不传时按实拣数量自动凑整托。锁定的批次和库位不能换；没填的不受限。序列号和退货单的批次不能换。实拣当时就校验余量，并把占用改到实拣桶，没拣的部分仍占单据上的桶。明确拣 0 会放开占用。',
     permission: 'write',
     parameters: {
       type: 'object',
@@ -130,8 +147,14 @@ export function createPickingTools(resolveWorkspace: WorkspaceResolver): ToolDef
         pickedBatchNo: { type: 'string' },
         allocations: {
           type: 'array',
-          description: '一行拆成多桶。每项 { quantity, locationCode?, batchNo? }。在场时覆盖这一行。pickedQty 要等于各桶之和',
+          description:
+            '一行拆成多桶。每项 { quantity, locationCode?, batchNo?, lpnCode? }。在场时覆盖这一行。pickedQty 要等于各桶之和。lpnCode 表示这一桶里整托拣走该托盘',
           items: { type: 'object' },
+        },
+        lpnCodes: {
+          type: 'array',
+          items: { type: 'string' },
+          description: '整托拣走的托盘号。不传则按实拣数量自动凑整托。传空数组表示只拣散货',
         },
       },
       required: ['pickingNo', 'orderNo', 'skuCode', 'pickedQty'],
@@ -155,7 +178,43 @@ export function createPickingTools(resolveWorkspace: WorkspaceResolver): ToolDef
       const orderLine = ws.orders.lines(order.id).find((row) => orderLineKey(order.id, row) === line.orderLineId);
       if (!orderLine) throw new PickingLineNotFoundError(params.pickingNo, lineKey);
 
-      const buckets = resolvePickAllocations(ws, line, params);
+      const named = namedPalletRequests(params);
+      const namedOnly =
+        named !== null &&
+        params.allocations === undefined &&
+        params.locationCode === undefined &&
+        params.pickedBatchNo === undefined;
+      let buckets = resolvePickAllocations(ws, line, params);
+      let takes: PalletPiece[] = [];
+      if (namedOnly && named) {
+        if (!lpnEnabled(ws)) throw new LpnDisabledError();
+        takes = resolveNamedPallets(ws, sku.id, sku.skuCode, named, line.suggestedBatchNo, line.id);
+        const palletQty = quantizeQty(takes.reduce((sum, take) => sum + take.quantity, 0));
+        const declared = assertNonNegativeQty(params.pickedQty, 'pickedQty');
+        if (declared + QTY_EPS < palletQty) {
+          throw new LpnPickError(`这些托盘一共 ${palletQty}，实拣只有 ${declared}。按托拣货要整托带走`);
+        }
+        const loose = quantizeQty(declared - palletQty);
+        const suggestedLoc = suggestedLocation(ws, line);
+        buckets = mergeBuckets([
+          ...takes.map((take) => ({
+            locationId: take.locationId,
+            locationCode: codeOfLocation(ws, take.locationId),
+            batchNo: take.batchNo,
+            quantity: take.quantity,
+          })),
+          ...(loose > QTY_EPS
+            ? [
+                {
+                  locationId: suggestedLoc.locationId,
+                  locationCode: suggestedLoc.locationCode,
+                  batchNo: line.suggestedBatchNo,
+                  quantity: loose,
+                },
+              ]
+            : []),
+        ]);
+      }
       const pickedQty = quantizeQty(buckets.reduce((sum, bucket) => sum + bucket.quantity, 0));
       if (params.pickedQty !== undefined) {
         const declared = assertNonNegativeQty(params.pickedQty, 'pickedQty');
@@ -201,6 +260,16 @@ export function createPickingTools(resolveWorkspace: WorkspaceResolver): ToolDef
               ]
             : []),
         ]);
+        if (!namedOnly) {
+          if (named) {
+            if (!lpnEnabled(ws)) throw new LpnDisabledError();
+            takes = resolveNamedPallets(ws, sku.id, sku.skuCode, named, line.suggestedBatchNo, line.id);
+            assertPalletsFitBuckets(takes, buckets);
+          } else {
+            takes = autoBindPallets(ws, sku.id, buckets, line.id);
+          }
+        }
+        assertPalletSerials(ws, sku, takes, orderLine.serials);
         assertOutboundBuckets(
           ws,
           claims.map((claim) => ({
@@ -208,9 +277,12 @@ export function createPickingTools(resolveWorkspace: WorkspaceResolver): ToolDef
             locationId: claim.locationId,
             batchNo: claim.batchNo,
             quantity: claim.quantity,
+            lpnCovered: coveredQty(takes, claim.locationId, claim.batchNo),
           })),
           [order.id],
         );
+      } else {
+        takes = [];
       }
 
       const picked = reservationMapForPick(ws, picking.id, line, buckets);
@@ -245,6 +317,12 @@ export function createPickingTools(resolveWorkspace: WorkspaceResolver): ToolDef
             batchNo: bucket.batchNo,
             quantity: bucket.quantity,
           })),
+          lpns: takes.map((take) => ({
+            lpnId: take.lpnId,
+            lpnCode: take.lpnCode,
+            batchNo: take.batchNo,
+            quantity: take.quantity,
+          })),
         });
         for (const release of sync.releases) {
           ctx.appendEvent(WMS_EVENT_TYPES.inventoryReservationReleased, release);
@@ -259,6 +337,7 @@ export function createPickingTools(resolveWorkspace: WorkspaceResolver): ToolDef
         lineId: line.id,
         pickedQty,
         remainingToPick: Math.max(0, line.qtyToPick - pickedQty),
+        lpnCodes: takes.map((take) => take.lpnCode),
       };
     },
   };
@@ -297,7 +376,7 @@ export function createPickingTools(resolveWorkspace: WorkspaceResolver): ToolDef
         evalWhenCondition(t.when, snapshot.modules),
       );
       const ordersById = new Map<string, NonNullable<ReturnType<typeof ws.orders.byId>>>();
-      const outbound: { skuId: string; locationId: string; batchNo: string; quantity: number }[] = [];
+      const outbound: { skuId: string; locationId: string; batchNo: string; quantity: number; lpnCovered?: number }[] = [];
       const bucketsByLine = new Map<string, { locationId: string; batchNo: string; quantity: number }[]>();
       // 拣货开着时关单进入已拣货；边被拿掉或模块停用后，仍停在拣货中的单直接发货。
       const toState = canTransition(activeTransitions, 'picking', 'picked') ? 'picked' : 'shipped';
@@ -312,6 +391,7 @@ export function createPickingTools(resolveWorkspace: WorkspaceResolver): ToolDef
         }
         const buckets = pickedBuckets(ws, line);
         bucketsByLine.set(line.id, buckets);
+        const live = reloadPalletTakes(ws, line.pickedLpns, line.skuId, buckets);
         for (const bucket of buckets) {
           assertZoneUse(ws, bucket.locationId, orderZoneUse('out', Boolean(order.returnOfOrderId)));
           outbound.push({
@@ -319,15 +399,34 @@ export function createPickingTools(resolveWorkspace: WorkspaceResolver): ToolDef
             locationId: bucket.locationId,
             batchNo: bucket.batchNo,
             quantity: bucket.quantity,
+            lpnCovered: coveredQty(live, bucket.locationId, bucket.batchNo),
           });
         }
       }
       // 序列号先对单据上的库位批次。错桶即使没货，也要说明必须从指定桶拣出，而不是先报库存不足。
-      const serialPlans = planPickingSerials(ws, lines);
+      // 已经按托确认的序列号允许从托上出。
+      const palletIds = new Map<string, Set<string>>();
+      for (const line of lines) {
+        palletIds.set(line.id, new Set(line.pickedLpns.map((take) => take.lpnId)));
+      }
+      const serialPlans = planPickingSerials(ws, lines, palletIds);
       assertOutboundBuckets(ws, outbound, [...ordersById.keys()]);
 
+      const takesByLine = new Map<string, PalletPiece[]>();
+      for (const line of lines) {
+        const live = reloadPalletTakes(ws, line.pickedLpns, line.skuId, bucketsByLine.get(line.id) ?? []);
+        takesByLine.set(line.id, live);
+        const sku = ws.skus.byId(line.skuId);
+        const orderLine = ws.orders.lines(line.orderId).find((row) => orderLineKey(line.orderId, row) === line.orderLineId);
+        if (sku) assertPalletSerials(ws, { ...sku, serialTracked: sku.serialTracked }, live, orderLine?.serials);
+      }
       const adjustedLines: { orderNo: string; skuCode: string; locationCode: string; batchNo: string; delta: number }[] = [];
       const reason = `picking:${picking.pickingNo}`;
+      const pickLocations: string[] = [];
+      for (const buckets of bucketsByLine.values()) {
+        for (const bucket of buckets) pickLocations.push(bucket.locationId);
+      }
+      assertLocationsNotCounting(ws, pickLocations);
       ws.runAtomic(() => {
         for (const [orderId, order] of ordersById) {
           const fulfillments = lines
@@ -381,6 +480,17 @@ export function createPickingTools(resolveWorkspace: WorkspaceResolver): ToolDef
           }
         }
         appendSerialPlans(ctx, serialPlans);
+        for (const takes of takesByLine.values()) {
+          for (const take of takes) {
+            ctx.appendEvent(WMS_EVENT_TYPES.lpnPacked, {
+              lpnId: take.lpnId,
+              lineId: take.lineId,
+              skuId: take.skuId,
+              batchNo: take.batchNo,
+              quantity: 0,
+            });
+          }
+        }
         ctx.appendEvent(WMS_EVENT_TYPES.pickingStateChanged, {
           pickingId: picking.id,
           pickingNo: picking.pickingNo,
@@ -464,6 +574,7 @@ export function buildPickingLines(
   const settings = readWmsSettings(ws);
   const today = new Date().toISOString().slice(0, 10);
   const lines: PickingLinePayload[] = [];
+  const suggestedPallets = new Set(claimedPalletIds(ws).keys());
   for (const orderNo of orderNos) {
     const order = ws.orders.byNo(orderNo);
     if (!order) throw new OrderNotFoundError(orderNo);
@@ -484,6 +595,14 @@ export function buildPickingLines(
         );
         if (parts.length > 0) suggestedBatchNo = parts[0]!.batchNo;
       }
+      const suggestedLpns = suggestPallets(
+        ws,
+        line.skuId,
+        line.locationId,
+        suggestedBatchNo,
+        line.quantity,
+        suggestedPallets,
+      );
       lines.push({
         lineId: `${pickingId}:${orderLineId}`,
         orderId: order.id,
@@ -495,10 +614,26 @@ export function buildPickingLines(
         suggestedLocationId: line.locationId,
         suggestedLocationCode: codeOfLocation(ws, line.locationId),
         suggestedBatchNo,
+        ...(suggestedLpns.length > 0 ? { suggestedLpns } : {}),
       });
     }
   }
   return lines;
+}
+
+function namedPalletRequests(params: {
+  lpnCodes?: readonly string[];
+  allocations?: readonly { lpnCode?: string; batchNo?: string }[];
+}): { lpnCode: string; batchNo?: string }[] | null {
+  const fromAlloc = (params.allocations ?? []).flatMap((item) => {
+    if (typeof item?.lpnCode !== 'string' || !item.lpnCode.trim()) return [];
+    return [{ lpnCode: item.lpnCode.trim(), batchNo: item.batchNo }];
+  });
+  if (Array.isArray(params.lpnCodes)) {
+    return [...params.lpnCodes.map((code) => ({ lpnCode: String(code) })), ...fromAlloc];
+  }
+  if (fromAlloc.length > 0) return fromAlloc;
+  return null;
 }
 
 function orderLineKey(

@@ -7,6 +7,7 @@ import {
   StocktakeLinesUncountedError,
   StocktakeNotFoundError,
   StocktakeNotOpenError,
+  StocktakeLocationLockedError,
   StocktakeScopeViolationError,
   DEFAULT_LOCATION_ID,
   DEFAULT_BATCH_NO,
@@ -18,6 +19,7 @@ import {
  *  - counted 覆盖语义：同桶重盘后到者胜；范围外拒绝；账面零桶补行（盘盈）
  *  - close 差异收敛：delta = 实盘 − 关单时点账面，跳过零差行；
  *    调整 = 普通 inventory.adjusted（reason: stocktake:单号）；replay 后一致
+ *  - 未关的盘点锁住范围内库位：不能改这些库存，也不能再建重叠或全场盘点。录数不锁。关单自己的调整不受锁。
  *  - 生命周期守卫：未盘完拒关；非 created 拒 count/close/cancel；cancel 零调整
  */
 
@@ -216,7 +218,8 @@ describe('录实盘（counted）', () => {
     let after = 0;
     ws.events.forEach(() => after++);
     expect(after).toBe(events);
-    // 全场单任意库位可录
+    // 范围内还有未关的单，先取消再开全场
+    await ws.tools.invoke('wms.stocktake.cancel', { stocktakeNo: 'ST-SCOPED' });
     await ws.tools.invoke('wms.stocktake.create', { stocktakeNo: 'ST-ALL' });
     await ws.tools.invoke('wms.stocktake.count', {
       stocktakeNo: 'ST-ALL',
@@ -312,19 +315,31 @@ describe('关单差异收敛（close）', () => {
     expect(r.state).toBe('closed');
   });
 
-  it('盘点期间库存有动：差异按关单时点现值收敛', async () => {
-    await ws.tools.invoke('wms.inventory.adjust', { skuCode: 'A-1', delta: 10 });
-    await ws.tools.invoke('wms.stocktake.create', { stocktakeNo: 'ST-1' });
-    await ws.tools.invoke('wms.stocktake.count', { stocktakeNo: 'ST-1', skuCode: 'A-1', countedQty: 10 });
-    // 录完后又入库 5（账面 15，实盘还是 10）→ 关单时点 delta = 10 − 15 = −5
-    await ws.tools.invoke('wms.inventory.adjust', { skuCode: 'A-1', delta: 5 });
-    const r = (await ws.tools.invoke('wms.stocktake.close', { stocktakeNo: 'ST-1' })) as {
-      adjustments: { delta: number; bookQty: number }[];
-    };
-    expect(r.adjustments).toEqual([
-      { skuCode: 'A-1', locationCode: 'DEFAULT', batchNo: 'DEFAULT', expectedQty: 10, countedQty: 10, bookQty: 15, delta: -5 },
-    ]);
-    expect(qty('A-1')).toBe(10);
+  it('盘点中锁住范围内库位，重叠或全场不能再建', async () => {
+    await ws.tools.invoke('wms.inventory.adjust', { skuCode: 'A-1', delta: 10, locationCode: 'A-01' });
+    await ws.tools.invoke('wms.inventory.adjust', { skuCode: 'B-2', delta: 5, locationCode: 'B-02' });
+    await ws.tools.invoke('wms.stocktake.create', { stocktakeNo: 'ST-LOCK', locationCodes: ['A-01'] });
+    await expect(
+      ws.tools.invoke('wms.inventory.adjust', { skuCode: 'A-1', delta: 1, locationCode: 'A-01' }),
+    ).rejects.toThrow(StocktakeLocationLockedError);
+    await ws.tools.invoke('wms.inventory.adjust', { skuCode: 'B-2', delta: 1, locationCode: 'B-02' });
+    expect(qty('B-2', 'B-02')).toBe(6);
+    await expect(
+      ws.tools.invoke('wms.stocktake.create', { stocktakeNo: 'ST-OVER', locationCodes: ['A-01'] }),
+    ).rejects.toThrow(StocktakeLocationLockedError);
+    await expect(ws.tools.invoke('wms.stocktake.create', { stocktakeNo: 'ST-ALL' })).rejects.toThrow(
+      StocktakeLocationLockedError,
+    );
+    await ws.tools.invoke('wms.stocktake.count', {
+      stocktakeNo: 'ST-LOCK',
+      skuCode: 'A-1',
+      locationCode: 'A-01',
+      countedQty: 10,
+    });
+    const closed = (await ws.tools.invoke('wms.stocktake.close', { stocktakeNo: 'ST-LOCK' })) as { state: string };
+    expect(closed.state).toBe('closed');
+    await ws.tools.invoke('wms.inventory.adjust', { skuCode: 'A-1', delta: 1, locationCode: 'A-01' });
+    expect(qty('A-1', 'A-01')).toBe(11);
   });
 });
 
@@ -437,6 +452,7 @@ describe('查询（query）', () => {
     await ws.tools.invoke('wms.inventory.adjust', { skuCode: 'A-1', delta: 10 });
     await ws.tools.invoke('wms.stocktake.create', { stocktakeNo: 'ST-1', note: '月度盘点' });
     await ws.tools.invoke('wms.stocktake.count', { stocktakeNo: 'ST-1', skuCode: 'A-1', countedQty: 12 });
+    await ws.tools.invoke('wms.stocktake.cancel', { stocktakeNo: 'ST-1' });
     await ws.tools.invoke('wms.stocktake.create', { stocktakeNo: 'ST-2', locationCodes: ['A-01'] });
 
     const list = (await ws.tools.invoke('wms.stocktake.query', {})) as {

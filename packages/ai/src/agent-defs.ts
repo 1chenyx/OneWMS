@@ -28,6 +28,48 @@ import type { WmsWorkspace } from '@one/wms';
 /** core.ai 模块 id（settings.agents 的落点；区别于审计 actor 前缀 'ai:{id}'） */
 export const AI_MODULE_ID = 'core.ai';
 
+/** 声明式实体在总线上的五个工具。卸载不摘总线，可见性在这里收。 */
+const DYN_TOOL_VERBS = ['list', 'get', 'create', 'update', 'delete'] as const;
+
+/**
+ * 助手能看见的工具。总线照旧留着（卸载不能 unregister，多工作区会互相误伤）。
+ * 模块已安装且启用时，它声明的工具可见；停用、未安装，或卸载后留在总线上的 dyn.* 工具不可见。
+ * 不归任何模块声明的工具（配置、记忆、对接提议）保持可见。
+ */
+export function toolsVisibleToAgent<T extends { id: string }>(
+  tools: readonly T[],
+  modules: readonly { id: string; enabled: boolean; manifest?: ModuleManifest }[],
+  manifests: readonly ModuleManifest[],
+): T[] {
+  const enabled = new Set(modules.filter((mod) => mod.enabled).map((mod) => mod.id));
+  const allowed = new Set<string>();
+  const blocked = new Set<string>();
+  const byId = new Map<string, ModuleManifest>();
+  for (const manifest of manifests) byId.set(manifest.id, manifest);
+  for (const mod of modules) {
+    if (mod.manifest) byId.set(mod.id, mod.manifest);
+  }
+  for (const [id, manifest] of byId) {
+    const bucket = enabled.has(id) ? allowed : blocked;
+    for (const tool of manifest.tools ?? []) bucket.add(tool.id);
+    for (const record of manifest.records ?? []) {
+      if (!record.id.startsWith('dyn.')) continue;
+      for (const verb of DYN_TOOL_VERBS) bucket.add(`${record.id}.${verb}`);
+    }
+  }
+  return tools.filter((tool) => {
+    if (allowed.has(tool.id)) return true;
+    if (blocked.has(tool.id)) return false;
+    if (tool.id.startsWith('dyn.')) return false;
+    return true;
+  });
+}
+
+/** 当前工作区里，助手和管理页可以看见的工具。 */
+export function agentToolCatalog(ws: WmsWorkspace) {
+  return toolsVisibleToAgent(ws.tools.list(), ws.modules.listInstalled(), ws.modules.effectiveManifests());
+}
+
 /** 管理页保存助手清单时写下的版本。低于它的旧清单会补上当时还没有的内置助手。 */
 export const AGENT_CATALOG_REVISION = 2;
 
@@ -226,7 +268,7 @@ function asAgentDef(raw: unknown): AgentDefinition | undefined {
  * 清单版本低于 AGENT_CATALOG_REVISION 时，缺的系统对接助手会补上。
  */
 export function readAgentDefs(ws: WmsWorkspace): AgentDefinition[] {
-  const builtins = builtinAgentDefs(ws.tools.list());
+  const builtins = builtinAgentDefs(agentToolCatalog(ws));
   const settings = ws.profile.getSnapshot().modules[AI_MODULE_ID]?.settings;
   const raw = settings?.agents;
   if (!Array.isArray(raw)) return builtins;

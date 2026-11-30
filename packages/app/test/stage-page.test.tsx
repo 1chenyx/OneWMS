@@ -97,9 +97,22 @@ describe('质检页', () => {
     expect(screen.queryByText('IN-RCV')).not.toBeInTheDocument();
     await user.clear(screen.getByPlaceholderText('按单号过滤'));
 
-    await user.click(screen.getByRole('button', { name: '质检' }));
-    await waitFor(() => expect(transitionMock).toHaveBeenCalledWith({ orderNo: 'IN-RCV', to: 'inspected' }));
-    expect(await screen.findByText('IN-RCV 已质检')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '合格' }));
+    await waitFor(() =>
+      expect(transitionMock).toHaveBeenCalledWith({ orderNo: 'IN-RCV', to: 'inspected', qcResult: 'pass' }),
+    );
+    expect(await screen.findByText('IN-RCV 已记为合格')).toBeInTheDocument();
+  });
+
+  it('不合格记成质检不合格，不能当成已质检', async () => {
+    transitionMock.mockResolvedValue({ orderNo: 'IN-RCV', to: 'qc_failed' });
+    const user = userEvent.setup();
+    renderPage(<QcPage />);
+    await user.click(screen.getByRole('button', { name: '不合格' }));
+    await waitFor(() =>
+      expect(transitionMock).toHaveBeenCalledWith({ orderNo: 'IN-RCV', to: 'qc_failed', qcResult: 'fail' }),
+    );
+    expect(await screen.findByText('IN-RCV 已记为不合格')).toBeInTheDocument();
   });
 
   it('质检关掉后不再给确认按钮', () => {
@@ -114,7 +127,7 @@ describe('质检页', () => {
     transitionMock.mockRejectedValue(new ApiError('WMS_QC', '这张单还不能质检', 400));
     const user = userEvent.setup();
     renderPage(<QcPage />);
-    await user.click(screen.getByRole('button', { name: '质检' }));
+    await user.click(screen.getByRole('button', { name: '合格' }));
     expect(await screen.findByText('这张单还不能质检')).toBeInTheDocument();
   });
 });
@@ -154,6 +167,39 @@ describe('复核、打包、装车', () => {
     expect(screen.queryByText('OUT-REV')).not.toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '装车' }));
     await waitFor(() => expect(transitionMock).toHaveBeenCalledWith({ orderNo: 'OUT-PACK', to: 'loaded' }));
+  });
+
+  it('承运商开着时，装车可以按承运商分，未登记单独一档', async () => {
+    modules = { ...modules, 'module.carrier': { enabled: true } };
+    const packed = orders.find((order) => order.orderNo === 'OUT-PACK');
+    if (!packed) throw new Error('缺少 OUT-PACK');
+    packed.carrierCode = 'SF';
+    packed.carrierName = '顺丰';
+    packed.waybillNo = 'WB-1';
+    orders.push(order({ id: 'out-bare', orderNo: 'OUT-BARE', direction: 'out', state: 'packed' }));
+    const user = userEvent.setup();
+    try {
+      renderPage(<LoadPage />);
+      expect(screen.getByText('顺丰')).toBeInTheDocument();
+      expect(screen.getByText('WB-1')).toBeInTheDocument();
+      expect(screen.getByText('未登记')).toBeInTheDocument();
+      expect(screen.getByText('OUT-BARE')).toBeInTheDocument();
+
+      await user.click(screen.getByRole('combobox', { name: '按承运商' }));
+      await user.click(await screen.findByTitle('未登记'));
+      expect(screen.getByText('OUT-BARE')).toBeInTheDocument();
+      expect(screen.queryByText('OUT-PACK')).not.toBeInTheDocument();
+
+      await user.click(screen.getByRole('combobox', { name: '按承运商' }));
+      await user.click(await screen.findByTitle('顺丰'));
+      expect(screen.getByText('OUT-PACK')).toBeInTheDocument();
+      expect(screen.queryByText('OUT-BARE')).not.toBeInTheDocument();
+    } finally {
+      delete packed.carrierCode;
+      delete packed.carrierName;
+      delete packed.waybillNo;
+      orders.pop();
+    }
   });
 
   it('装车关掉后清单还在，但没有装车按钮', () => {

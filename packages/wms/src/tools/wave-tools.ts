@@ -5,6 +5,7 @@ import { WMS_EVENT_TYPES } from '../events/catalog.js';
 import {
   OrderNotFoundError,
   PickingExistsError,
+  ReleaseRequiredError,
   WaveDisabledError,
   WaveExistsError,
   WaveMembersMovedError,
@@ -39,7 +40,7 @@ export function createWaveTools(resolveWorkspace: WorkspaceResolver): ToolDefini
     id: 'wms.wave.create',
     label: '组成波次',
     description:
-      '把一张或多张「已创建」的出库单组成一个波次。给出波次号，各单进入已组波，库存不动。同一库位同一商品的数量在波次页按库位加总，拣货员可以走一趟拣完。参数：orderNos（出库单号数组，至少一张）、note（可选）、waveNo（可选，不传或空着按编号规则 wave 生成）。已经在别的波次里的单不能再组。波次开着时不能用 wms.order.transition 直接改成已组波。',
+      '把一张或多张可以组波的出库单组成一个波次。订单释放关着时收「已创建」，开着时收「已释放」。给出波次号，各单进入已组波，库存不动。同一库位同一商品的数量在波次页按库位加总，拣货员可以走一趟拣完。参数：orderNos（出库单号数组，至少一张）、note（可选）、waveNo（可选，不传或空着按编号规则 wave 生成）。已经在别的波次里的单不能再组。波次开着时不能用 wms.order.transition 直接改成已组波。',
     permission: 'write',
     parameters: {
       type: 'object',
@@ -63,8 +64,11 @@ export function createWaveTools(resolveWorkspace: WorkspaceResolver): ToolDefini
         if (!order) throw new OrderNotFoundError(orderNo);
         const taken = ws.waves.activeForOrder(order.id);
         if (taken) throw new WaveOrderTakenError(orderNo, taken.waveNo);
-        if (order.direction !== 'out' || order.state !== 'created') {
+        if (order.direction !== 'out' || (order.state !== 'created' && order.state !== 'released')) {
           throw new WaveOrderStateError(orderNo, order.direction === 'out' ? order.state : '入库单');
+        }
+        if (order.state === 'created' && ws.profile.getSnapshot().modules['module.release']?.enabled === true) {
+          throw new ReleaseRequiredError(orderNo);
         }
         return order;
       });
@@ -80,7 +84,7 @@ export function createWaveTools(resolveWorkspace: WorkspaceResolver): ToolDefini
             orderId: order.id,
             orderNo: order.orderNo,
             direction: 'out',
-            from: 'created',
+            from: order.state,
             to: 'waved',
           });
         }
@@ -137,7 +141,7 @@ export function createWaveTools(resolveWorkspace: WorkspaceResolver): ToolDefini
         }
       }
       if (resolved.checkAvailability) {
-        assertOutboundBuckets(ws, mergeBuckets(demand), orders.map((order) => order.id));
+        assertOutboundBuckets(ws, mergeBuckets(demand), orders.map((order) => order.id), { wholePallets: true });
       }
       const reserves = orders.flatMap((order) =>
         resolved.checkAvailability && !resolved.post ? planReservations(ws, order, ws.orders.lines(order.id)) : [],
@@ -193,7 +197,7 @@ export function createWaveTools(resolveWorkspace: WorkspaceResolver): ToolDefini
     id: 'wms.wave.cancel',
     label: '取消波次',
     description:
-      '取消一个还没拣的波次。还停在已组波的出库单回到已创建，可以重新组。已经拣货、发货或离开已组波的单不能靠取消波次回退。',
+      '取消一个还没拣的波次。还停在已组波的出库单回到组波前：订单释放开着回到已释放，否则回到已创建。已经拣货、发货或离开已组波的单不能靠取消波次回退。',
     permission: 'write',
     parameters: {
       type: 'object',
@@ -213,13 +217,14 @@ export function createWaveTools(resolveWorkspace: WorkspaceResolver): ToolDefini
       }
       const back = orders.filter((order) => order.state === 'waved');
       ws.runAtomic(() => {
+        const backTo = ws.profile.getSnapshot().modules['module.release']?.enabled === true ? 'released' : 'created';
         for (const order of back) {
           ctx.appendEvent(WMS_EVENT_TYPES.orderStateChanged, {
             orderId: order.id,
             orderNo: order.orderNo,
             direction: 'out',
             from: 'waved',
-            to: 'created',
+            to: backTo,
           });
         }
         ctx.appendEvent(WMS_EVENT_TYPES.waveStateChanged, {

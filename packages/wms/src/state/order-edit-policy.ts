@@ -4,7 +4,7 @@
  * 单号、方向、状态、原单、补货标记一律不改。状态只走流转。
  * 明细、库位、批次、效期、数量、往来单位：库存还没动的时候才能改。
  *   入库 = created / announced（预报没收货）
- *   出库 = created（一进拣货就会占用可用量）
+ *   出库 = created / pending_release / released（进入拣货才会占用可用量）
  * 已经收货、上架、拣货、发货：账已经记上或已经占用，明细和往来单位冻住。
  *   备注不碰库存，这些状态仍可改。
  * 已完成、已取消：整单是结案记录，备注也不改。
@@ -35,7 +35,8 @@ export function orderEditPolicy(order: OrderEditTarget): OrderEditPolicy {
   }
   const beforeStock =
     (order.direction === 'in' && (order.state === 'created' || order.state === 'announced')) ||
-    (order.direction === 'out' && order.state === 'created');
+    (order.direction === 'out' &&
+      (order.state === 'created' || order.state === 'pending_release' || order.state === 'released'));
   if (beforeStock) {
     const forecast = order.direction === 'in' && (order.state === 'announced' || order.expectedAt != null);
     return { lines: true, partner: true, note: true, expectedAt: forecast, reason: '' };

@@ -114,6 +114,8 @@ module-registry.ts :: uninstall()    Phase B.0 需在此补投影清理
   - SSE 端点（chat 流式）的跨源行为要单独验，不能只验普通 JSON 请求
 - **验收**：`packages/app` 构建产物指向远程 URL 时可正常登录并读写，且 chat SSE 流式正常
 
+上面这份清单不是现行连接。仓储界面到达平台的支持方式是本机服务代理。勾选保持空。
+
 ### A.2 actor 单点收敛
 
 `packages/server/src/actor.ts :: resolveActor(ctx, c)` 已实现（返回 `user:local@{nodeId}`），并已接入 `agents.ts` / `profile.ts` / `memory.ts` / `proposals.ts` / `wms.ts`。
@@ -432,7 +434,7 @@ Phase A · 契约固化
   [x] A.2 actor 单点收敛（本地工作区已实现，待提交；剩余调用点待核查）
   [ ] A.1 API base URL 可配置（含 CORS + Tauri origin + SSE 跨源验证）
   [~] A.3 OpenAPI + 契约测试双跑 —— **暂缓**，等 §8 决策 + ③ 立项
-  [ ] A.4 卸载后工具不可见 —— **改为授权层过滤，不动 ToolBus**（唯一行为变更，重点跑测试）
+  [x] A.4 卸载后工具不可见 —— 授权层过滤，不动 ToolBus。助手清单、装配和 GET /api/agents 的工具目录只留已安装且启用的模块；dyn.* 残留与停用模块的工具不进模型。总线仍不 unregister。
   ── 验收：前端指向远程后端可正常工作（含 SSE）；模块卸载后 AI 取不到其工具，且重装成功 ──
 
 Phase B · 声明式模块（主线）

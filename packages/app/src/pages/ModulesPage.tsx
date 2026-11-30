@@ -1,12 +1,15 @@
-import { Alert, Card, Switch, Typography } from 'antd';
+import { useState } from 'react';
+import { Alert, Button, Card, Switch, Typography } from 'antd';
 import PageHeader from '../components/PageHeader';
 import { CAPABILITY_CARDS, capabilityCard, capabilityResult, isFlowModule } from '../lib/module-present';
 import ChangeConfirm from './ChangeConfirm';
+import ModuleSettingsForm, { settingsSchemaFor, type SettingsPatchOp } from './ModuleSettingsForm';
 import { shownEnabled, useModuleReview, type InstalledModule } from './use-module-review';
 
 /**
  * 模块。一张卡片一个开关。
  * 卡片写明打开以后出现在哪里。拨动后卡片立刻变成打开或关闭的样子。
+ * 声明式模块带 settings.schema 时，卡片上多一个「参数」。内置模块没有 manifest，不显示。
  */
 
 const PAGE_STYLE = `
@@ -44,6 +47,12 @@ const PAGE_STYLE = `
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+.cap-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 .cap-name {
   font-weight: 500;
@@ -112,26 +121,64 @@ function CapabilityCard({
   card: InstalledModule;
   review: ReturnType<typeof useModuleReview>;
 }) {
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
   const copy = capabilityCard(card.id);
   const on = shownEnabled(card, review.preview);
   const pendingHere = review.preview?.place === card.id;
+  const config = review.snapshot?.modules[card.id];
+  const schema = settingsSchemaFor(config?.manifest);
+  const saveSettings = async (patch: SettingsPatchOp[]) => {
+    setSavingSettings(true);
+    try {
+      const ok = await review.startPatch(
+        card.id,
+        patch,
+        `修改${card.name}的参数`,
+        card.id,
+        `修改${card.name}的参数。确认后才写入。`,
+      );
+      if (ok) setSettingsOpen(false);
+    } finally {
+      setSavingSettings(false);
+    }
+  };
   return (
     <article className={on ? 'cap-card' : 'cap-card is-off'} aria-label={card.name} data-on={on ? 'true' : 'false'}>
       <div className="cap-head">
         <div className="cap-name">{card.name}</div>
-        <Switch
-          aria-label={card.name}
-          checked={on}
-          disabled={review.busy}
-          loading={review.proposingId === card.id}
-          onChange={(enabled) => void review.start(card.id, enabled, `${enabled ? '打开' : '关掉'}${card.name}`, card.id)}
-        />
+        <div className="cap-actions">
+          {schema ? (
+            <Button size="small" disabled={review.busy} onClick={() => setSettingsOpen(true)}>
+              参数
+            </Button>
+          ) : null}
+          <Switch
+            aria-label={card.name}
+            checked={on}
+            disabled={review.busy}
+            loading={review.proposingId === card.id}
+            onChange={(enabled) => void review.start(card.id, enabled, `${enabled ? '打开' : '关掉'}${card.name}`, card.id)}
+          />
+        </div>
       </div>
       <Typography.Paragraph className="cap-place">{copy?.place ?? card.line}</Typography.Paragraph>
       {copy?.detail ? <p className="cap-detail">{copy.detail}</p> : null}
+      {schema ? (
+        <ModuleSettingsForm
+          open={settingsOpen}
+          moduleId={card.id}
+          moduleName={card.name}
+          schema={schema}
+          settings={config?.settings}
+          saving={savingSettings}
+          onClose={() => setSettingsOpen(false)}
+          onSubmit={(patch) => void saveSettings(patch)}
+        />
+      ) : null}
       {pendingHere ? (
         <ChangeConfirm
-          text={capabilityResult(card.id, review.preview?.enabled ?? false, card.name)}
+          text={review.preview?.text ?? capabilityResult(card.id, review.preview?.enabled ?? false, card.name)}
           report={review.report}
           confirming={review.confirming}
           onDismiss={review.dismiss}

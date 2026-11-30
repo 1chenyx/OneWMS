@@ -1,4 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+const { pickLine } = vi.hoisted(() => ({
+  pickLine: vi.fn(async () => ({
+    pickingNo: 'PK-20261107-1',
+    lineId: 'pl-1',
+    pickedQty: 2.5,
+    remainingToPick: 0,
+    lpnCodes: ['P-9'],
+  })),
+}));
 import { render, screen, cleanup, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -98,6 +108,7 @@ const pickingsFixture = [
         qtyToPick: 2.5,
         suggestedLocationCode: 'B-02',
         suggestedBatchNo: 'DEFAULT',
+        suggestedLpns: [{ lpnId: 'lpn-9', lpnCode: 'P-9', quantity: 2.5 }],
         pickedQty: 0,
         pickedLocationCode: null,
         pickedBatchNo: null,
@@ -162,7 +173,7 @@ vi.mock('../src/api/hooks', () => ({
   useLocations: () => ({ isLoading: false, data: [] }),
   usePickings: () => ({ isLoading: false, data: pickingsFixture }),
   useCreatePicking: () => ({ mutateAsync: vi.fn(), isPending: false }),
-  usePickPickingLine: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  usePickPickingLine: () => ({ mutateAsync: pickLine, isPending: false }),
   useClosePicking: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useCancelPicking: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useInventoryBuckets: () => ({ isLoading: false, data: [] }),
@@ -303,6 +314,35 @@ describe('单据打印（A1）', () => {
 
     expect(await screen.findByRole('heading', { name: '拣货 PK-20261107-1' })).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: '确认这行' })).toHaveLength(2);
+    expect(screen.getByRole('button', { name: '按托拣' })).toBeInTheDocument();
+    expect(screen.getByText(/P-9/)).toBeInTheDocument();
+
+    pickLine.mockClear();
+    await user.click(screen.getByRole('button', { name: '按托拣' }));
+    expect(pickLine).toHaveBeenCalledWith({
+      pickingNo: 'PK-20261107-1',
+      body: {
+        orderNo: 'OUT-20261107-1',
+        skuCode: 'B-2',
+        suggestedBatchNo: 'DEFAULT',
+        pickedQty: 2.5,
+        lpnCodes: ['P-9'],
+      },
+    });
+
+    pickLine.mockClear();
+    await user.type(screen.getByRole('textbox', { name: '换用托盘' }), 'P-2');
+    await user.click(screen.getByRole('button', { name: '改用这托' }));
+    expect(pickLine).toHaveBeenCalledWith({
+      pickingNo: 'PK-20261107-1',
+      body: {
+        orderNo: 'OUT-20261107-1',
+        skuCode: 'B-2',
+        suggestedBatchNo: 'DEFAULT',
+        pickedQty: 2.5,
+        lpnCodes: ['P-2'],
+      },
+    });
     expect(screen.getAllByRole('button', { name: /再加一桶$/ })).toHaveLength(2);
     expect(screen.getByRole('button', { name: '关单' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '预览拣货单' })).not.toBeInTheDocument();
@@ -324,6 +364,7 @@ describe('单据打印（A1）', () => {
     expect(rows[0].textContent).toContain('A-1');
     expect(rows[0].textContent).toContain('□');
     expect(rows[1].textContent).toContain('B-2');
+    expect(rows[1].textContent).toContain('B-02（P-9）');
     expect(within(dialog).getByText('3')).toBeInTheDocument();
     expect(within(dialog).getByText('2.5 kg')).toBeInTheDocument();
     expect(within(dialog).getByText(/拣货人签字/)).toBeInTheDocument();

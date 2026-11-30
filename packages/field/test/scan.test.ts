@@ -3,7 +3,7 @@ import { createFakeBroadcast, type ScanBroadcastPlugin } from '../src/scan/broad
 import { ScanBus } from '../src/scan/bus.js';
 import { isRepeatScan, SCAN_DEDUPE_MS } from '../src/scan/dedupe.js';
 import { playScanCue } from '../src/scan/feedback.js';
-import { lookupLocation, lookupSku, readExactRow } from '../src/scan/lookup.js';
+import { gs1BaseQuantity, lookupLocation, lookupSku, readExactRow, resolveSkuScan } from '../src/scan/lookup.js';
 import { SCAN_PRESETS, ZEBRA_ACTION_HINT } from '../src/scan/presets.js';
 import { emptyWedge, reduceWedge } from '../src/scan/wedge.js';
 import { defaultPrefs, type ScanSourcePrefs } from '../src/prefs.js';
@@ -172,5 +172,84 @@ describe('精确查询解析', () => {
 
   it('带 rows 的分页不是一条库位', () => {
     expect(readExactRow({ rows: [{ locationCode: 'A-01' }], total: 1 })).toBeNull();
+  });
+});
+
+describe('GS1 识码', () => {
+  it('模块关着时不请求解析，仍先查条码', async () => {
+    const urls: string[] = [];
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(async (input) => {
+      urls.push(String(input));
+      return new Response(JSON.stringify([{ skuCode: 'A-1', name: '螺丝', barcode: '6901' }]), { status: 200 });
+    });
+    const resolved = await resolveSkuScan('http://10.0.0.8:3000', '6901', false, fetchMock);
+    expect(resolved.message).toBeNull();
+    expect(resolved.hit).toMatchObject({ skuCode: 'A-1' });
+    expect(urls).toEqual(['http://10.0.0.8:3000/api/skus?barcode=6901']);
+  });
+
+  it('新码只说明，不建档也不再查商品', async () => {
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(async (input, init) => {
+      expect(String(input)).toBe('http://10.0.0.8:3000/api/gs1/parse');
+      expect(init?.method).toBe('POST');
+      expect(init?.body).toBe(JSON.stringify({ barcode: '(01)00000000000105' }));
+      return new Response(JSON.stringify({ ok: false, kind: 'gs1', fresh: true, gtin: '00000000000105' }), { status: 200 });
+    });
+    const resolved = await resolveSkuScan('http://10.0.0.8:3000', '(01)00000000000105', true, fetchMock);
+    expect(resolved.hit).toBeNull();
+    expect(resolved.message).toBe('新码 00000000000105，先在电脑上登记');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('对上商品后按编码查，箱码折成基本单位', async () => {
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(async (input) => {
+      const url = String(input);
+      if (url.endsWith('/api/gs1/parse')) {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            kind: 'gs1',
+            gtin: '00000000000105',
+            skuCode: 'A-1',
+            quantity: 2,
+            qtyPerCode: 24,
+            unit: '箱',
+            countFromCode: true,
+            batchNo: 'L1',
+            expiry: '2026-12-31',
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('barcode=')) return new Response(JSON.stringify([]), { status: 200 });
+      return new Response(JSON.stringify([{ skuCode: 'A-1', name: '螺丝', barcode: null }]), { status: 200 });
+    });
+    const resolved = await resolveSkuScan('http://10.0.0.8:3000', '(01)00000000000105(37)2', true, fetchMock);
+    expect(resolved.message).toBeNull();
+    expect(resolved.hit).toMatchObject({ skuCode: 'A-1' });
+    expect(resolved.parsed && gs1BaseQuantity(resolved.parsed)).toBe(48);
+  });
+
+  it('服务说模块已关闭时退回普通查询', async () => {
+    const urls: string[] = [];
+    const fetchMock = vi.fn<(input: RequestInfo | URL, init?: RequestInit) => Promise<Response>>(async (input) => {
+      const url = String(input);
+      urls.push(url);
+      if (url.endsWith('/api/gs1/parse')) {
+        return new Response(JSON.stringify({ code: 'WMS_GS1_DISABLED', message: 'GS1 条码已关闭' }), { status: 400 });
+      }
+      return new Response(JSON.stringify([{ skuCode: 'A-1', name: '螺丝', barcode: 'A-1' }]), { status: 200 });
+    });
+    const resolved = await resolveSkuScan('http://10.0.0.8:3000', 'A-1', true, fetchMock);
+    expect(resolved.hit).toMatchObject({ skuCode: 'A-1' });
+    expect(resolved.parsed).toBeNull();
+    expect(urls[0]).toBe('http://10.0.0.8:3000/api/gs1/parse');
+    expect(urls[1]).toBe('http://10.0.0.8:3000/api/skus?barcode=A-1');
+  });
+
+  it('单独认货不算数量，码上的件数才折算', () => {
+    expect(gs1BaseQuantity({ quantity: 1, qtyPerCode: 1, countFromCode: false })).toBeNull();
+    expect(gs1BaseQuantity({ quantity: 3, countFromCode: true })).toBe(3);
+    expect(gs1BaseQuantity({ quantity: 2, qtyPerCode: 24, unit: '箱' })).toBe(48);
   });
 });

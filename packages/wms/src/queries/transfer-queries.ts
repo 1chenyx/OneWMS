@@ -33,6 +33,7 @@ export interface TransferDetailLine {
   toLocationCode: string;
   batchNo: string;
   quantity: number;
+  serials?: readonly string[];
 }
 
 export type TransferDetail = TransferWithCount & { lines: TransferDetailLine[] };
@@ -57,7 +58,7 @@ export function transferLineStates(
 /** 调拨明细：清单信息 + 逐行联查（SKU 编码/名称/单位、源/目标库位编码） */
 export function getTransferDetail(ws: WmsWorkspace, transfer: TransferRecord): TransferDetail {
   const lines: TransferDetailLine[] = transferLineStates(ws, transfer.id).map(
-    ({ skuCode, name, unit, fromLocationCode, toLocationCode, batchNo, quantity }) => ({
+    ({ skuCode, name, unit, fromLocationCode, toLocationCode, batchNo, quantity, serials }) => ({
       skuCode,
       name,
       unit,
@@ -65,6 +66,7 @@ export function getTransferDetail(ws: WmsWorkspace, transfer: TransferRecord): T
       toLocationCode,
       batchNo,
       quantity,
+      ...(serials ? { serials } : {}),
     }),
   );
   return { ...withTransferCount(ws, transfer), lines };

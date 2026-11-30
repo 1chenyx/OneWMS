@@ -1,12 +1,14 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { OneCore } from '@one/core';
+import { OneCore, type ModuleManifest } from '@one/core';
 import { WmsDomain } from '@one/wms';
 import {
   AGENT_CATALOG_REVISION,
   AI_MODULE_ID,
   aiModuleManifest,
   builtinAgentDefs,
+  createAgentFromDef,
   readAgentDefs,
+  type LlmProvider,
 } from '../src/index.js';
 
 /**
@@ -224,5 +226,72 @@ describe('readAgentDefs：配置面 / 兜底', () => {
     )) as { proposalId: string };
     ws.profile.confirm(proposed.proposalId, 'user:test');
     expect(readAgentDefs(ws).map((def) => def.id)).toEqual(['general', 'readonly', 'config']);
+  });
+});
+
+describe('卸载后的工具不进助手清单', () => {
+  const moduleId = 'vendor.extra';
+  const toolId = 'dyn.vendor.extra.qualification.list';
+  const manifest: ModuleManifest = {
+    id: moduleId,
+    name: '供应商扩展档案',
+    description: '供应商资质等辅助档案',
+    version: '1.0.0',
+    capabilities: ['db.read'],
+    records: [
+      {
+        id: 'dyn.vendor.extra.qualification',
+        label: '供应商资质',
+        fields: [{ key: 'vendor_code', label: '供应商编码', type: 'string' }],
+      },
+    ],
+  };
+
+  function generalTools(): string[] {
+    return readAgentDefs(ws).find((def) => def.id === 'general')?.tools ?? [];
+  }
+
+  it('停用或卸载后工具留在总线上，助手和管理装配都看不见，重装后回来', async () => {
+    ws.modules.install(manifest);
+    expect(ws.tools.list().some((tool) => tool.id === toolId)).toBe(true);
+    expect(generalTools()).toContain(toolId);
+
+    const disabled = (await ws.tools.invoke(
+      'profile.propose',
+      {
+        patch: [{ op: 'replace', path: `/modules/${moduleId}/enabled`, value: false }],
+        note: '停用扩展档案',
+      },
+      'user:test',
+    )) as { proposalId: string };
+    ws.profile.confirm(disabled.proposalId, 'user:test');
+    expect(ws.tools.list().some((tool) => tool.id === toolId)).toBe(true);
+    expect(generalTools()).not.toContain(toolId);
+
+    const enabled = (await ws.tools.invoke(
+      'profile.propose',
+      {
+        patch: [{ op: 'replace', path: `/modules/${moduleId}/enabled`, value: true }],
+        note: '重新启用扩展档案',
+      },
+      'user:test',
+    )) as { proposalId: string };
+    ws.profile.confirm(enabled.proposalId, 'user:test');
+    expect(generalTools()).toContain(toolId);
+
+    ws.modules.uninstall(moduleId);
+    expect(ws.tools.list().some((tool) => tool.id === toolId)).toBe(true);
+    expect(generalTools()).not.toContain(toolId);
+    const agent = createAgentFromDef(ws, { completeTurn: async () => ({ text: '', toolCalls: [] }) } as LlmProvider, {
+      id: 'custom',
+      name: '自定义',
+      description: '',
+      systemPrompt: '看档案',
+      tools: [toolId, 'wms.sku.resolve'],
+    });
+    expect(agent.tools.map((tool) => tool.id)).toEqual(['wms.sku.resolve']);
+
+    ws.modules.install(manifest);
+    expect(generalTools()).toContain(toolId);
   });
 });

@@ -7,6 +7,7 @@ import {
   PackRequiredError,
   PickingRequiredError,
   QcRequiredError,
+  QcResultError,
   ReturnNotPostedError,
   ReviewRequiredError,
   WaveBatchPickError,
@@ -74,12 +75,56 @@ describe('质检', () => {
     setModule('module.putaway', true);
     expect(ws.orders.byNo(orderNo)!.state).toBe('received');
 
-    await ws.tools.invoke('wms.order.transition', { orderNo, to: 'inspected' });
+    await expect(ws.tools.invoke('wms.order.transition', { orderNo, to: 'inspected' })).rejects.toBeInstanceOf(
+      QcResultError,
+    );
+    await expect(
+      ws.tools.invoke('wms.order.transition', { orderNo, to: 'inspected', qcResult: 'fail' }),
+    ).rejects.toBeInstanceOf(QcResultError);
+    await expect(
+      ws.tools.invoke('wms.order.transition', { orderNo, to: 'canceled', qcResult: 'pass' }),
+    ).rejects.toBeInstanceOf(QcResultError);
+    expect(ws.orders.byNo(orderNo)!.state).toBe('received');
+
+    await ws.tools.invoke('wms.order.transition', { orderNo, to: 'inspected', qcResult: 'pass' });
     expect(ws.orders.byNo(orderNo)!.state).toBe('inspected');
+    expect(ws.orders.byNo(orderNo)!.qcResult).toBe('pass');
     await ws.tools.invoke('wms.order.putaway', { orderNo });
     await ws.tools.invoke('wms.order.transition', { orderNo, to: 'done' });
     expect(ws.orders.byNo(orderNo)!.state).toBe('done');
     expect(ws.inventory.quantityOf(ws.skus.byCode('A-1')!.id)).toBe(10);
+  });
+
+  it('不合格不能上架，取消按已收数量扣回；让步仍算已质检', async () => {
+    const failed = await inbound();
+    await ws.tools.invoke('wms.order.transition', {
+      orderNo: failed,
+      to: 'qc_failed',
+      qcResult: 'fail',
+      qcNote: '外箱破损',
+    });
+    expect(ws.orders.byNo(failed)!.state).toBe('qc_failed');
+    expect(ws.orders.byNo(failed)!.qcResult).toBe('fail');
+    expect(ws.orders.byNo(failed)!.qcNote).toBe('外箱破损');
+    expect(ws.inventory.quantityOf(ws.skus.byCode('A-1')!.id)).toBe(10);
+    await expect(ws.tools.invoke('wms.order.putaway', { orderNo: failed })).rejects.toBeInstanceOf(InvalidTransitionError);
+    await ws.tools.invoke('wms.order.cancel', { orderNo: failed });
+    expect(ws.orders.byNo(failed)!.state).toBe('canceled');
+    expect(ws.orders.byNo(failed)!.qcResult).toBe('fail');
+    expect(ws.inventory.quantityOf(ws.skus.byCode('A-1')!.id)).toBe(0);
+
+    const conceded = await inbound(3);
+    await ws.tools.invoke('wms.order.transition', {
+      orderNo: conceded,
+      to: 'inspected',
+      qcResult: 'concession',
+      qcNote: '让步接收',
+    });
+    expect(ws.orders.byNo(conceded)!.state).toBe('inspected');
+    expect(ws.orders.byNo(conceded)!.qcResult).toBe('concession');
+    await ws.tools.invoke('wms.order.putaway', { orderNo: conceded });
+    expect(ws.orders.byNo(conceded)!.state).toBe('putaway');
+    expect(ws.orders.byNo(conceded)!.qcResult).toBe('concession');
   });
 
   it('关掉后收货可以直接上架', async () => {
@@ -93,7 +138,7 @@ describe('质检', () => {
 describe('波次、复核、打包、装车', () => {
   it('拣货开着时按组波、拣货、复核、打包、装车再发货，发货不再扣', async () => {
     const orderNo = await inbound();
-    await ws.tools.invoke('wms.order.transition', { orderNo, to: 'inspected' });
+    await ws.tools.invoke('wms.order.transition', { orderNo, to: 'inspected', qcResult: 'pass' });
     await ws.tools.invoke('wms.order.putaway', { orderNo });
     await ws.tools.invoke('wms.order.transition', { orderNo, to: 'done' });
 
@@ -140,7 +185,7 @@ describe('波次、复核、打包、装车', () => {
 
   it('拣货关掉后，组波、复核、打包、装车仍要做，发货才扣库存', async () => {
     const orderNo = await inbound();
-    await ws.tools.invoke('wms.order.transition', { orderNo, to: 'inspected' });
+    await ws.tools.invoke('wms.order.transition', { orderNo, to: 'inspected', qcResult: 'pass' });
     await ws.tools.invoke('wms.order.putaway', { orderNo });
     await ws.tools.invoke('wms.order.transition', { orderNo, to: 'done' });
     setModule('module.picking', false);
@@ -165,7 +210,7 @@ describe('波次、复核、打包、装车', () => {
 
   it('质检、波次、复核、打包、装车都关掉后，建单可以直接发货', async () => {
     const orderNo = await inbound();
-    await ws.tools.invoke('wms.order.transition', { orderNo, to: 'inspected' });
+    await ws.tools.invoke('wms.order.transition', { orderNo, to: 'inspected', qcResult: 'pass' });
     await ws.tools.invoke('wms.order.putaway', { orderNo });
     await ws.tools.invoke('wms.order.transition', { orderNo, to: 'done' });
     allowDirectShip(ws);
@@ -177,7 +222,7 @@ describe('波次、复核、打包、装车', () => {
 
   it('已经进入该步的单，关掉模块后仍可继续', async () => {
     const inNo = await inbound();
-    await ws.tools.invoke('wms.order.transition', { orderNo: inNo, to: 'inspected' });
+    await ws.tools.invoke('wms.order.transition', { orderNo: inNo, to: 'inspected', qcResult: 'pass' });
     setModule('module.qc', false);
     await ws.tools.invoke('wms.order.putaway', { orderNo: inNo });
     await ws.tools.invoke('wms.order.transition', { orderNo: inNo, to: 'done' });
@@ -217,7 +262,7 @@ describe('波次、复核、打包、装车', () => {
 
 async function shelf(qty = 10): Promise<void> {
   const orderNo = await inbound(qty);
-  await ws.tools.invoke('wms.order.transition', { orderNo, to: 'inspected' });
+  await ws.tools.invoke('wms.order.transition', { orderNo, to: 'inspected', qcResult: 'pass' });
   await ws.tools.invoke('wms.order.putaway', { orderNo });
   await ws.tools.invoke('wms.order.transition', { orderNo, to: 'done' });
 }
@@ -243,7 +288,7 @@ describe('单步关掉后的绕行', () => {
     await expect(ws.tools.invoke('wms.order.transition', { orderNo, to: 'done' })).rejects.toBeInstanceOf(
       QcRequiredError,
     );
-    await ws.tools.invoke('wms.order.transition', { orderNo, to: 'inspected' });
+    await ws.tools.invoke('wms.order.transition', { orderNo, to: 'inspected', qcResult: 'pass' });
     await ws.tools.invoke('wms.order.transition', { orderNo, to: 'done' });
     expect(ws.orders.byNo(orderNo)!.state).toBe('done');
     expect(ws.inventory.quantityOf(ws.skus.byCode('A-1')!.id)).toBe(10);
@@ -309,7 +354,7 @@ describe('客退窗口', () => {
       lines: [{ skuCode: 'A-1', quantity: 1 }],
     });
     await ws.tools.invoke('wms.order.transition', { orderNo: 'RT-PICKED', to: 'received' });
-    await ws.tools.invoke('wms.order.transition', { orderNo: 'RT-PICKED', to: 'inspected' });
+    await ws.tools.invoke('wms.order.transition', { orderNo: 'RT-PICKED', to: 'inspected', qcResult: 'pass' });
     await ws.tools.invoke('wms.order.putaway', { orderNo: 'RT-PICKED' });
     await ws.tools.invoke('wms.order.transition', { orderNo: 'RT-PICKED', to: 'done' });
     expect(ws.inventory.quantityOf(ws.skus.byCode('A-1')!.id)).toBe(7);

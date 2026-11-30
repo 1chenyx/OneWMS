@@ -12,7 +12,7 @@ export function ModePage() {
       </p>
       <button className="field-launch is-suggested" type="button" aria-label="现场作业" onClick={() => session.chooseMode('floor')}>
         <span className="field-launch-title">现场作业</span>
-        <span className="field-meta">收货、上架</span>
+        <span className="field-meta">收货、上架、拣货、盘点</span>
       </button>
       <button className="field-launch" type="button" aria-label="看仓库" onClick={() => session.chooseMode('manage')}>
         <span className="field-launch-title">看仓库</span>

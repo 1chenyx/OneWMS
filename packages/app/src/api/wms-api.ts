@@ -25,6 +25,13 @@ export interface Sku {
   packagesInherited?: boolean;
   /** 包装级条码（箱码）：{"箱":"690..."}——扫这个码 = 识别该 SKU 并按「箱」录入。null / 缺省 = 没设 */
   packageBarcodes?: Record<string, string> | null;
+  /** 登记过的 GTIN。没有时不出现。每码件数是扫一次折多少基本单位 */
+  gtins?: { gtin: string; qtyPerCode: number }[];
+  /**
+   * 已登记且仍然和包装换算一致的包装层级。模块关闭或没有时不出现。
+   * 含量沿用 packages，这里是尺寸、毛重和可选条码。
+   */
+  packLevels?: SkuPackLevel[];
   /** 档案状态（A2 软停用）：'archived' = 已停用（默认隐藏）；缺省 = 启用 */
   status?: string;
   name: string;
@@ -98,6 +105,17 @@ export interface Order {
   expectedAt?: string | null;
   /** 补货单。true = 按安全库存缺口开出的入库单 */
   replenishment?: boolean;
+  /** 质检结果。没有表示还没质检 */
+  qcResult?: 'pass' | 'concession' | 'fail' | null;
+  /** 质检说明 */
+  qcNote?: string | null;
+  /** 承运商。没有运单，或运单没挂承运商时不出现 */
+  carrierCode?: string;
+  carrierName?: string;
+  /** 运单号。没有时不出现 */
+  waybillNo?: string;
+  /** 释放优先级。1 最先。订单释放关着且没填时不出现 */
+  priority?: number;
   createdAt: string;
   updatedAt: string;
   lines: OrderLine[];
@@ -242,6 +260,10 @@ export interface PickingLine {
   pickedBatchNo: string | null;
   /** 一行拆成多桶时的实绩。没有拆桶时可以不带 */
   allocations?: { locationCode: string; batchNo: string; quantity: number }[];
+  /** 建单时建议整托拣的托 */
+  suggestedLpns?: { lpnId: string; lpnCode: string; quantity: number }[];
+  /** 已经确认按整托拣走的托 */
+  lpns?: { lpnCode: string; batchNo: string; quantity: number }[];
 }
 
 // ── 运营看板（M21）：五维度独立类型/端点/queryKey，便于后续扩展新维度 ──
@@ -472,6 +494,129 @@ export interface Location {
   updatedAt: string;
 }
 
+/** 一张待释放出库单的可承诺量。 */
+export interface ReleaseGapLine {
+  skuCode: string;
+  locationCode?: string;
+  quantity: number;
+  available: number;
+  short: number;
+}
+
+export interface ReleaseOrderView {
+  orderNo: string;
+  priority: number;
+  ok: boolean;
+  lines: ReleaseGapLine[];
+}
+
+export interface ReleaseRunResult {
+  released: string[];
+  skipped: { orderNo: string; lines: ReleaseGapLine[] }[];
+  flushed: boolean;
+}
+
+/** POST /api/gs1/parse。plain 时页面按原来的条码和编码去对。 */
+export interface Gs1ParseResult {
+  ok: boolean;
+  kind: 'gs1' | 'plain' | 'invalid';
+  reason?: string;
+  gtin?: string;
+  batchNo?: string;
+  expiry?: string;
+  serial?: string;
+  count?: number;
+  countFromCode?: boolean;
+  qtyPerCode?: number;
+  quantity?: number;
+  unit?: string;
+  skuCode?: string;
+  skuName?: string;
+  archived?: boolean;
+  bound?: boolean;
+  fresh?: boolean;
+}
+
+/** 包装层级上的尺寸。含量必须和商品包装换算一致。 */
+export interface SkuPackLevel {
+  name: string;
+  qtyPerLevel: number;
+  barcode?: string | null;
+  lengthMm?: number | null;
+  widthMm?: number | null;
+  heightMm?: number | null;
+  weightG?: number | null;
+}
+
+export interface PackagingLevelInput {
+  name: string;
+  qtyPerLevel: number;
+  barcode?: string | null;
+  l?: number | null;
+  w?: number | null;
+  h?: number | null;
+  weight?: number | null;
+}
+
+/** GET /api/packaging/cartons。模块关闭时接口仍返回，页面自己决定藏不藏。 */
+export interface Carton {
+  cartonCode: string;
+  name: string;
+  lengthMm: number;
+  widthMm: number;
+  heightMm: number;
+}
+
+export interface CartonInput {
+  code: string;
+  name: string;
+  l: number | null;
+  w: number | null;
+  h: number | null;
+}
+
+/** POST /api/packaging/suggest。suggested 为空时看 reason。 */
+export interface CartonSuggestion {
+  suggested: {
+    cartonCode: string;
+    name: string;
+    lengthMm: number;
+    widthMm: number;
+    heightMm: number;
+  } | null;
+  reason: string | null;
+}
+
+/** 承运商（GET /api/carriers）。快递、专线或自提。 */
+export interface Carrier {
+  carrierCode: string;
+  name: string;
+  serviceType: 'express' | 'line' | 'pickup';
+  serviceLabel: string;
+  settlement: string | null;
+  contact: string | null;
+  phone: string | null;
+  note: string | null;
+}
+
+export interface ShipmentTrack {
+  node: 'picked_up' | 'in_transit' | 'signed';
+  label: string;
+  note: string | null;
+  at: string;
+}
+
+/** 一张出库单的运单（GET /api/shipments）。 */
+export interface Shipment {
+  orderNo: string;
+  carrierCode: string | null;
+  carrierName: string | null;
+  waybillNo: string | null;
+  packageCount: number | null;
+  grossWeight: number | null;
+  tracks: ShipmentTrack[];
+}
+
 /** 仓库（GET /api/warehouses）。库位的上一层，不是库存桶。 */
 export interface Warehouse {
   id: string;
@@ -612,6 +757,7 @@ export interface TransferDetailLine {
   toLocationCode: string;
   batchNo: string;
   quantity: number;
+  serials?: string[];
 }
 
 export type TransferDetail = Transfer & { lines: TransferDetailLine[] };
@@ -635,6 +781,7 @@ export interface ScrapDetailLine {
   locationCode: string;
   batchNo: string;
   quantity: number;
+  serials?: string[];
 }
 
 export type ScrapDetail = Scrap & { lines: ScrapDetailLine[] };
@@ -1109,10 +1256,12 @@ export const wmsApi = {
       locationCode?: string;
       pickedBatchNo?: string;
       /** 一行拆成多桶。在场时覆盖这一行，pickedQty 要等于各桶之和 */
-      allocations?: { locationCode?: string; batchNo?: string; quantity: number }[];
+      allocations?: { locationCode?: string; batchNo?: string; quantity: number; lpnCode?: string }[];
+      /** 整托拣走这些托盘。不传则按数量自动凑 */
+      lpnCodes?: string[];
     },
   ) =>
-    request<{ pickingNo: string; lineId: string; pickedQty: number; remainingToPick: number }>(
+    request<{ pickingNo: string; lineId: string; pickedQty: number; remainingToPick: number; lpnCodes?: string[] }>(
       `/api/pickings/${encodeURIComponent(pickingNo)}/pick`,
       { method: 'POST', body: JSON.stringify(body) },
     ),
@@ -1242,10 +1391,16 @@ export const wmsApi = {
     orderNo: string,
     to: string,
     lines?: { skuCode: string; quantity: number; locationCode?: string; batchNo?: string }[],
+    qc?: { qcResult?: 'pass' | 'concession' | 'fail'; qcNote?: string },
   ) =>
     request<{ orderNo: string; from: string; to: string }>(`/api/orders/${orderNo}/transition`, {
       method: 'POST',
-      body: JSON.stringify(lines ? { to, lines } : { to }),
+      body: JSON.stringify({
+        to,
+        ...(lines ? { lines } : {}),
+        ...(qc?.qcResult ? { qcResult: qc.qcResult } : {}),
+        ...(qc?.qcNote ? { qcNote: qc.qcNote } : {}),
+      }),
     }),
   /** 上架确认与归位（M21）：targets 缺省 = 纯确认不动库存 */
   putawayOrder: (
@@ -1373,6 +1528,79 @@ export const wmsApi = {
     ),
   warehouseStock: (warehouseCode: string) =>
     request<WarehouseStock>(`/api/warehouses/${encodeURIComponent(warehouseCode)}/stock`),
+  carriers: () => request<Carrier[]>('/api/carriers'),
+  createCarrier: (body: {
+    carrierCode: string;
+    name: string;
+    serviceType: 'express' | 'line' | 'pickup';
+    settlement?: string;
+    contact?: string;
+    phone?: string;
+    note?: string;
+  }) =>
+    request<{ carrierId: string; carrierCode: string; name: string; serviceType: string }>('/api/carriers', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateCarrier: (
+    carrierCode: string,
+    body: { name?: string; settlement?: string; contact?: string; phone?: string; note?: string },
+  ) =>
+    request<Carrier>(`/api/carriers/${encodeURIComponent(carrierCode)}`, {
+      method: 'PUT',
+      body: JSON.stringify(body),
+    }),
+  shipments: (query?: { orderNo?: string; waybillNo?: string; carrierCode?: string }) => {
+    const params = new URLSearchParams();
+    if (query?.orderNo) params.set('orderNo', query.orderNo);
+    if (query?.waybillNo) params.set('waybillNo', query.waybillNo);
+    if (query?.carrierCode) params.set('carrierCode', query.carrierCode);
+    const qs = params.toString();
+    return request<Shipment[]>(qs ? `/api/shipments?${qs}` : '/api/shipments');
+  },
+  assignShipment: (body: {
+    orderNo: string;
+    carrierCode?: string;
+    waybillNo?: string;
+    packageCount?: number;
+    grossWeight?: number;
+  }) => request<Shipment>('/api/shipments/assign', { method: 'POST', body: JSON.stringify(body) }),
+  shipShipment: (body: {
+    orderNo: string;
+    carrierCode?: string;
+    waybillNo?: string;
+    packageCount?: number;
+    grossWeight?: number;
+  }) => request<Shipment>('/api/shipments/ship', { method: 'POST', body: JSON.stringify(body) }),
+  trackShipment: (body: { orderNo: string; node: 'picked_up' | 'in_transit' | 'signed'; note?: string }) =>
+    request<Shipment>('/api/shipments/track', { method: 'POST', body: JSON.stringify(body) }),
+  releaseCheck: (body: { orderNo?: string } = {}) =>
+    request<{ orders: ReleaseOrderView[] }>('/api/releases/check', { method: 'POST', body: JSON.stringify(body) }),
+  releaseRun: (body: { orderNo?: string } = {}) =>
+    request<ReleaseRunResult>('/api/releases/run', { method: 'POST', body: JSON.stringify(body) }),
+  gs1Parse: (body: { barcode: string }) =>
+    request<Gs1ParseResult>('/api/gs1/parse', { method: 'POST', body: JSON.stringify(body) }),
+  gs1Bind: (body: { skuCode: string; gtin: string; qtyPerCode?: number }) =>
+    request<{ gtinId: string; skuCode: string; gtin: string; qtyPerCode: number }>('/api/gs1/bind', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  packagingSet: (body: { skuCode: string; levels: PackagingLevelInput[] }) =>
+    request<{ skuCode: string; levels: SkuPackLevel[] }>('/api/packaging/set', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  packagingCartons: () => request<Carton[]>('/api/packaging/cartons'),
+  packagingSaveCartons: (body: { cartons: CartonInput[] }) =>
+    request<{ cartons: Carton[] }>('/api/packaging/cartons', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  packagingSuggest: (body: { lines: { skuCode: string; quantity: number }[] }) =>
+    request<CartonSuggestion>('/api/packaging/suggest', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   zones: () => request<Zone[]>('/api/zones'),
   createZone: (body: { zoneCode?: string; name?: string; kind: string; warehouseCode?: string }) =>
     request<{ zoneId: string; zoneCode: string; name: string; kind: string }>('/api/zones', {
@@ -1444,7 +1672,14 @@ export const wmsApi = {
   transfers: () => request<Transfer[]>('/api/transfers'),
   transferDetail: (no: string) => request<TransferDetail>(`/api/transfers/${encodeURIComponent(no)}`),
   createTransfer: (body: {
-    lines: { skuCode: string; fromLocationCode?: string; toLocationCode?: string; batchNo?: string; quantity: number }[];
+    lines: {
+      skuCode: string;
+      fromLocationCode?: string;
+      toLocationCode?: string;
+      batchNo?: string;
+      quantity: number;
+      serials?: string[];
+    }[];
     fromWarehouseCode?: string;
     toWarehouseCode?: string;
     transferNo?: string;
@@ -1473,7 +1708,7 @@ export const wmsApi = {
   scraps: () => request<Scrap[]>('/api/scraps'),
   scrapDetail: (no: string) => request<ScrapDetail>(`/api/scraps/${encodeURIComponent(no)}`),
   createScrap: (body: {
-    lines: { skuCode: string; locationCode?: string; batchNo?: string; quantity: number }[];
+    lines: { skuCode: string; locationCode?: string; batchNo?: string; quantity: number; serials?: string[] }[];
     scrapNo?: string;
     note?: string;
   }) =>

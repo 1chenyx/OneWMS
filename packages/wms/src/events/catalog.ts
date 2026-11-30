@@ -17,12 +17,19 @@ import type { ZoneKind } from '../zone-kinds.js';
 export const WMS_EVENT_TYPES = {
   skuCreated: 'wms.sku.created',
   skuUpdated: 'wms.sku.updated',
+  skuGtinBound: 'wms.sku.gtin_bound',
+  skuPackLevelsSet: 'wms.sku.pack_levels_set',
+  packagingCartonsSet: 'wms.packaging.cartons_set',
   productCreated: 'wms.product.created',
   productUpdated: 'wms.product.updated',
   locationCreated: 'wms.location.created',
   locationUpdated: 'wms.location.updated',
   warehouseCreated: 'wms.warehouse.created',
   warehouseUpdated: 'wms.warehouse.updated',
+  carrierCreated: 'wms.carrier.created',
+  carrierUpdated: 'wms.carrier.updated',
+  shipmentRegistered: 'wms.shipment.registered',
+  shipmentTracked: 'wms.shipment.tracked',
   zoneCreated: 'wms.zone.created',
   zoneUpdated: 'wms.zone.updated',
   serialReceived: 'wms.serial.received',
@@ -90,6 +97,47 @@ export const DEFAULT_BATCH_NO = 'DEFAULT';
 export interface SkuPackageDef {
   readonly unit: string;
   readonly ratio: number;
+}
+
+/** 一个 GTIN 登记到商品上。gtin 是 14 位规范形。 */
+export interface SkuGtinBoundPayload {
+  readonly gtinId: string;
+  readonly skuId: string;
+  readonly skuCode: string;
+  readonly gtin: string;
+  readonly qtyPerCode: number;
+}
+
+export interface SkuPackLevelPayload {
+  readonly levelId: string;
+  readonly name: string;
+  readonly qtyPerLevel: number;
+  readonly barcode?: string | null;
+  readonly lengthMm?: number | null;
+  readonly widthMm?: number | null;
+  readonly heightMm?: number | null;
+  readonly weightG?: number | null;
+}
+
+/** 整体替换一个商品的包装层级。空数组等于清空。 */
+export interface SkuPackLevelsSetPayload {
+  readonly skuId: string;
+  readonly skuCode: string;
+  readonly levels: readonly SkuPackLevelPayload[];
+}
+
+export interface PackagingCartonPayload {
+  readonly cartonId: string;
+  readonly cartonCode: string;
+  readonly name: string;
+  readonly lengthMm: number;
+  readonly widthMm: number;
+  readonly heightMm: number;
+}
+
+/** 整体替换本库的纸箱型号。空数组等于清空。 */
+export interface PackagingCartonsSetPayload {
+  readonly cartons: readonly PackagingCartonPayload[];
 }
 
 export interface SkuCreatedPayload {
@@ -297,6 +345,53 @@ export interface WarehouseUpdatedPayload {
   readonly name?: string;
 }
 
+/** 承运商档案。serviceType 是 express / line / pickup，创建后不能改。 */
+export interface CarrierCreatedPayload {
+  readonly carrierId: string;
+  readonly carrierCode: string;
+  readonly name: string;
+  readonly serviceType: 'express' | 'line' | 'pickup';
+  readonly settlement?: string;
+  readonly contact?: string;
+  readonly phone?: string;
+  readonly note?: string;
+}
+
+/** 承运商改资料。编码和种类不改。缺省字段表示不改。 */
+export interface CarrierUpdatedPayload {
+  readonly carrierId: string;
+  readonly carrierCode: string;
+  readonly name?: string;
+  readonly settlement?: string;
+  readonly contact?: string;
+  readonly phone?: string;
+  readonly note?: string;
+}
+
+/**
+ * 出库单登记或补登运单。同一张单只有一条。
+ * 缺省字段表示不改；第一次登记时缺省就是空。
+ */
+export interface ShipmentRegisteredPayload {
+  readonly shipmentId: string;
+  readonly orderId: string;
+  readonly orderNo: string;
+  readonly carrierId?: string;
+  readonly waybillNo?: string;
+  readonly packageCount?: number;
+  readonly grossWeight?: number;
+}
+
+/** 运单轨迹。node 是 picked_up / in_transit / signed。 */
+export interface ShipmentTrackedPayload {
+  readonly trackId: string;
+  readonly shipmentId: string;
+  readonly orderId: string;
+  readonly orderNo: string;
+  readonly node: 'picked_up' | 'in_transit' | 'signed';
+  readonly note?: string;
+}
+
 /** 序列号入库（新号，或已出库的号重新入库）。一件一个号。 */
 export interface SerialReceivedPayload {
   readonly serialId: string;
@@ -429,6 +524,8 @@ export interface OrderCreatedPayload {
   readonly batchConstraint?: 'prefer' | 'lock';
   /** 出库行写了库位时的约束。缺省 = 按仓库设置，再缺省是建议。 */
   readonly locationConstraint?: 'prefer' | 'lock';
+  /** 释放优先级 1-9，数字越小越先放。缺省 = 没写（查询时按 5）。 */
+  readonly priority?: number;
   readonly lines: readonly OrderLinePayload[];
   readonly note?: string;
 }
@@ -471,6 +568,10 @@ export interface OrderStateChangedPayload {
    * 只在短收短发或冲销已记账的行时出现。
    */
   readonly fulfillments?: readonly OrderFulfillmentPayload[];
+  /** 质检结果。只有走到已质检或质检不合格时才写，后面的转移不覆盖。 */
+  readonly qcResult?: 'pass' | 'concession' | 'fail';
+  /** 质检说明。可空。 */
+  readonly qcNote?: string;
 }
 
 /** 关闭一条状态冲突（驳回或接受）。eventId 是冲突的那条 state_changed */
@@ -615,6 +716,8 @@ export interface PickingLinePayload {
   readonly suggestedLocationId: string;
   readonly suggestedLocationCode: string;
   readonly suggestedBatchNo: string;
+  /** 建单时能整托凑上的托。只是建议，确认时还可以改。 */
+  readonly suggestedLpns?: readonly { lpnId: string; lpnCode: string; quantity: number }[];
 }
 
 /**
@@ -654,6 +757,11 @@ export interface PickingPickedPayload {
    * 空数组配合 pickedQty 0 = 这行明确拣了 0。
    */
   readonly allocations?: readonly PickingAllocationPayload[];
+  /**
+   * 这一行按整托拣走的托。在场时覆盖原来的托。
+   * 缺省或空数组 = 这行不按托拣。
+   */
+  readonly lpns?: readonly { lpnId: string; lpnCode: string; batchNo: string; quantity: number }[];
 }
 
 /**
@@ -707,6 +815,8 @@ export interface TransferLinePayload {
   readonly toLocationCode: string;
   readonly batchNo: string;
   readonly quantity: number;
+  /** 序列号。建单时记下，发货才出库，收货才进目标库位。 */
+  readonly serials?: readonly string[];
 }
 
 /**
@@ -744,6 +854,8 @@ export interface ScrapLinePayload {
   readonly locationCode: string;
   readonly batchNo: string;
   readonly quantity: number;
+  /** 序列号。建单时记下，确认才出库。 */
+  readonly serials?: readonly string[];
 }
 
 /**

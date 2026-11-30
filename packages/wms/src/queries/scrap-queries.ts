@@ -19,6 +19,7 @@ export interface ScrapDetailLine {
   locationCode: string;
   batchNo: string;
   quantity: number;
+  serials?: readonly string[];
 }
 
 export type ScrapDetail = ScrapWithCount & { lines: ScrapDetailLine[] };
@@ -34,6 +35,7 @@ export function getScrapDetail(ws: WmsWorkspace, scrap: ScrapRecord): ScrapDetai
       locationCode: codeOfLocation(ws, line.locationId),
       batchNo: line.batchNo,
       quantity: line.quantity,
+      ...(line.serials ? { serials: line.serials } : {}),
     };
   });
   return { ...withScrapCount(ws, scrap), lines };

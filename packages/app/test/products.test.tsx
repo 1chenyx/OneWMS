@@ -102,6 +102,8 @@ vi.mock('../src/api/hooks', () => ({
   }),
   useProfileSnapshot: () => ({ isLoading: false, data: undefined }),
   useUpdateSku: () => ({ mutateAsync: updateSkuMock, isPending: false }),
+  useGs1Bind: () => ({ mutate: vi.fn(), isPending: false }),
+  usePackagingSet: () => ({ mutate: vi.fn(), isPending: false }),
   useProductSkus: (productCode?: string) => ({
     isLoading: false,
     data: productCode === 'T-SHIRT' ? attachedFixture : [],

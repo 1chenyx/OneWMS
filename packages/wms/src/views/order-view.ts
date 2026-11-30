@@ -36,6 +36,12 @@ export interface OrderRecord {
   readonly batchConstraint: 'prefer' | 'lock' | null;
   /** 写了库位的出库行：建议或锁定。null = 老单，按建议。 */
   readonly locationConstraint: 'prefer' | 'lock' | null;
+  /** 质检结果。null = 还没质检，或这张单不走质检。 */
+  readonly qcResult: 'pass' | 'concession' | 'fail' | null;
+  /** 质检说明。null = 没写。 */
+  readonly qcNote: string | null;
+  /** 释放优先级 1-9。没有时不出现，排序按 5。 */
+  readonly priority?: number;
   readonly note: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
@@ -87,6 +93,9 @@ interface OrderRow {
   replenishment: number;
   batch_constraint: string | null;
   location_constraint: string | null;
+  qc_result: string | null;
+  qc_note: string | null;
+  priority: number | null;
   note: string | null;
   created_at: string;
   updated_at: string;
@@ -156,6 +165,9 @@ function rowToRecord(row: OrderRow): OrderRecord {
     batchConstraint: row.batch_constraint === 'lock' ? 'lock' : row.batch_constraint === 'prefer' ? 'prefer' : null,
     locationConstraint:
       row.location_constraint === 'lock' ? 'lock' : row.location_constraint === 'prefer' ? 'prefer' : null,
+    qcResult: row.qc_result === 'pass' || row.qc_result === 'concession' || row.qc_result === 'fail' ? row.qc_result : null,
+    qcNote: row.qc_note,
+    ...(typeof row.priority === 'number' ? { priority: row.priority } : {}),
     note: row.note,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -188,8 +200,8 @@ export class OrderView {
         if (this.#byIdRaw(p.orderId)) return; // 已应用过（幂等）
         this.db
           .prepare(
-            `INSERT INTO wms_order (id, workspace_id, order_no, direction, state, partner_id, return_of_order_id, expected_at, replenishment, note, ext_data, batch_constraint, location_constraint, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?)`,
+            `INSERT INTO wms_order (id, workspace_id, order_no, direction, state, partner_id, return_of_order_id, expected_at, replenishment, note, ext_data, batch_constraint, location_constraint, priority, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?)`,
           )
           .run(
             p.orderId,
@@ -204,6 +216,7 @@ export class OrderView {
             p.note ?? null,
             p.batchConstraint ?? null,
             p.locationConstraint ?? null,
+            typeof p.priority === 'number' ? p.priority : null,
             env.createdAt,
             env.createdAt,
           );
@@ -310,6 +323,11 @@ export class OrderView {
         this.db
           .prepare(`UPDATE wms_order SET state = ?, updated_at = ? WHERE workspace_id = ? AND id = ?`)
           .run(p.to, env.createdAt, this.workspaceId, p.orderId);
+        if (p.qcResult) {
+          this.db
+            .prepare(`UPDATE wms_order SET qc_result = ?, qc_note = ? WHERE workspace_id = ? AND id = ?`)
+            .run(p.qcResult, p.qcNote ?? null, this.workspaceId, p.orderId);
+        }
         if (p.fulfillments?.length) {
           const updateLine = this.db.prepare(
             `UPDATE wms_order_line SET fulfilled_qty = ?

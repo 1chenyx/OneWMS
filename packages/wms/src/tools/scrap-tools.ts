@@ -7,7 +7,6 @@ import {
   ScrapNoLinesError,
   ScrapNotFoundError,
   ScrapStateError,
-  SerialManagedNotSupportedError,
   SkuNotFoundError,
 } from '../errors.js';
 import { allocateCode } from '../numbering/allocate.js';
@@ -19,6 +18,8 @@ import {
   resolveBatch,
   resolveLocation,
 } from '../state/inventory-policy.js';
+import { appendSerialPlans, planDocumentSerials, takeLineSerials } from '../state/serial-policy.js';
+import { assertLocationsNotCounting } from '../state/stocktake-lock.js';
 import { getScrapDetail, listScraps } from '../queries/scrap-queries.js';
 import { def, type WorkspaceResolver } from './tool-def.js';
 
@@ -27,6 +28,7 @@ interface ScrapLineInput {
   locationCode?: string;
   batchNo?: string;
   quantity: number;
+  serials?: string[];
 }
 
 export function createScrapTools(resolveWorkspace: WorkspaceResolver): ToolDefinition[] {
@@ -38,7 +40,7 @@ export function createScrapTools(resolveWorkspace: WorkspaceResolver): ToolDefin
     id: 'wms.scrap.create',
     label: '创建报损单',
     description:
-      '创建一张报损单（报废/损坏出库的单据化记录）。每行 = SKU + 库位 + 批次 + 数量。生命周期：新建（created）→ wms.scrap.confirm 确认（逐行从库位批次扣减，流水 reason: scrap:单号）→ 已确认；新建阶段可用 wms.scrap.cancel 取消（不动库存）。按序列号管理的 SKU 暂不支持报损。',
+      '创建一张报损单（报废/损坏出库的单据化记录）。每行 = SKU + 库位 + 批次 + 数量。生命周期：新建（created）→ wms.scrap.confirm 确认（逐行从库位批次扣减，流水 reason: scrap:单号）→ 已确认；新建阶段可用 wms.scrap.cancel 取消（不动库存）。序列号模块开着时，按序列号管理的 SKU 必须带齐 serials，建单占用，确认才出库。模块关着不能带 serials，按数量报损。在托盘上的号要先卸下。',
     permission: 'write',
     parameters: {
       type: 'object',
@@ -46,7 +48,7 @@ export function createScrapTools(resolveWorkspace: WorkspaceResolver): ToolDefin
         lines: {
           type: 'array',
           description:
-            '报损明细行（至少一行），每行 { skuCode, quantity, locationCode?, batchNo? }。quantity 正数支持 3 位小数；locationCode 缺省 DEFAULT；batchNo 缺省虚拟批次 DEFAULT',
+            '报损明细行（至少一行），每行 { skuCode, quantity, locationCode?, batchNo?, serials? }。quantity 正数支持 3 位小数；locationCode 缺省 DEFAULT；batchNo 缺省虚拟批次 DEFAULT。按序列号管理时 serials 个数等于数量',
           items: { type: 'object' },
         },
         scrapNo: { type: 'string', description: '报损单号（可选。不传或空着按编号规则生成）' },
@@ -58,19 +60,30 @@ export function createScrapTools(resolveWorkspace: WorkspaceResolver): ToolDefin
       const ws = resolveWorkspace(ctx.workspaceId);
       ws.sync();
       if (!params.lines || params.lines.length === 0) throw new ScrapNoLinesError();
+      const seen = new Set<string>();
       const lines: ScrapLinePayload[] = params.lines.map((line) => {
         const sku = ws.skus.byCode(line.skuCode);
         if (!sku) throw new SkuNotFoundError(line.skuCode);
-        if (sku.serialTracked) throw new SerialManagedNotSupportedError(sku.skuCode, '报损单');
         const loc = resolveLocation(ws, line.locationCode);
         const batch = resolveBatch(line.batchNo, undefined); // 报损不带效期
+        const quantity = assertPositiveQty(line.quantity, 'quantity');
+        const serials = takeLineSerials(
+          ws,
+          sku,
+          quantity,
+          line.serials,
+          Object.hasOwn(line, 'serials'),
+          { locationId: loc.locationId, batchNo: batch.batchNo },
+          seen,
+        );
         return {
           skuId: sku.id,
           skuCode: sku.skuCode,
           locationId: loc.locationId,
           locationCode: loc.locationCode,
           batchNo: batch.batchNo,
-          quantity: assertPositiveQty(line.quantity, 'quantity'),
+          quantity,
+          ...(serials ? { serials } : {}),
         };
       });
       const scrapNo = allocateCode(ws, 'scrap', params.scrapNo);
@@ -91,7 +104,7 @@ export function createScrapTools(resolveWorkspace: WorkspaceResolver): ToolDefin
     id: 'wms.scrap.confirm',
     label: '确认报损',
     description:
-      '确认报损单：单据进入已确认（confirmed），同时逐行从对应库位批次扣减数量（流水 reason: scrap:单号）。余量不足（或已装托盘的可动数量不足）会整体拒绝。只有新建（created）状态的单可确认。',
+      '确认报损单：单据进入已确认（confirmed），同时逐行从对应库位批次扣减数量（流水 reason: scrap:单号）。按序列号管理的行同时把序列号出库。余量不足（或已装托盘的可动数量不足）会整体拒绝。只有新建（created）状态的单可确认。盘点中的库位不能确认。',
     permission: 'write',
     parameters: {
       type: 'object',
@@ -125,6 +138,22 @@ export function createScrapTools(resolveWorkspace: WorkspaceResolver): ToolDefin
           onHand: available,
         });
       }
+      assertLocationsNotCounting(
+        ws,
+        lines.map((line) => line.locationId),
+      );
+      const serialPlans = planDocumentSerials(
+        ws,
+        'issue',
+        lines.map((line) => ({
+          skuId: line.skuId,
+          locationId: line.locationId,
+          batchNo: line.batchNo,
+          quantity: line.quantity,
+          serials: line.serials,
+        })),
+        { scrapId: sc.id },
+      );
       // 原子落账：状态事实 + 每行扣减流水同生共死（savepoint，杜绝半落账）
       ws.runAtomic(() => {
         ctx.appendEvent(WMS_EVENT_TYPES.scrapStateChanged, {
@@ -145,6 +174,7 @@ export function createScrapTools(resolveWorkspace: WorkspaceResolver): ToolDefin
             batchNo: line.batchNo,
           });
         }
+        appendSerialPlans(ctx, serialPlans);
       });
       ws.sync();
       return { scrapNo: sc.scrapNo, state: 'confirmed' as const, scrappedLines: lines.length };
@@ -219,6 +249,7 @@ export function createScrapTools(resolveWorkspace: WorkspaceResolver): ToolDefin
           locationCode: line.locationCode,
           batchNo: line.batchNo,
           quantity: line.quantity,
+          ...(line.serials ? { serials: line.serials } : {}),
         })),
       };
     },

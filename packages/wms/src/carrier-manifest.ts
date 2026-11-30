@@ -1,15 +1,19 @@
-import type { ModuleManifest } from '@one/core';
+import type { ModuleManifest, ToolDefinition } from '@one/core';
 import { extraRecord } from './builtin-records.js';
 
+function detachHandler(t: ToolDefinition): Omit<ToolDefinition, 'handler'> {
+  const { handler: _handler, ...meta } = t;
+  return meta;
+}
+
 /**
- * module.carrier —— 承运商发运（骨架，见 docs/ROADMAP.md §3.3）。
+ * module.carrier —— 承运商发运。
  *
- * 不新建流程：发货复用既有 shipped，本模块只加承运商档案、运单登记与轨迹。
- * 装车开着时可按承运商分车（对 load 的软联动，不写进 dependencies）。
- * 面单以打印任务（收件人 + 运单号）占位，具体模板走集成扩展。
- * 实现期补：carrier 档案表、轨迹表、发货登记工具 handler。
+ * 不新建流程：发货复用既有 shipped。本模块加承运商档案、运单登记与轨迹。
+ * 装车页按承运商分车是界面上的软联动，不写进 dependencies。
+ * 面单模板仍走集成扩展。工具不进 core.wms 的 tools 数组。
  */
-export function carrierManifest(): ModuleManifest {
+export function carrierManifest(toolDefs: ToolDefinition[]): ModuleManifest {
   return {
     id: 'module.carrier',
     name: '承运商发运',
@@ -44,55 +48,7 @@ export function carrierManifest(): ModuleManifest {
         { key: 'waybillNo', label: '运单号', description: '承运商给的运单号。发货登记时录入，可后补' },
       ]),
     ],
-    tools: [
-      {
-        id: 'wms.carrier.ship',
-        label: '发货登记',
-        description:
-          '出库单发货时登记承运商信息：运单号、件数、重量。requireCarrierOnShip 开着时运单号与承运商必填；登完单据进入已发货（复用既有发货流转）',
-        parameters: {
-          type: 'object',
-          properties: {
-            orderNo: { type: 'string', description: '出库单号' },
-            carrierCode: { type: 'string', description: '承运商编码' },
-            waybillNo: { type: 'string', description: '运单号' },
-            packageCount: { type: 'integer', description: '件数' },
-            grossWeight: { type: 'number', description: '毛重 kg' },
-          },
-          required: ['orderNo'],
-        },
-        permission: 'write',
-      },
-      {
-        id: 'wms.carrier.trackAdd',
-        label: '登记轨迹',
-        description: '给出库单的运单补一个轨迹节点：picked_up 揽收、in_transit 中转、signed 签收，可带备注。时间取当前',
-        parameters: {
-          type: 'object',
-          properties: {
-            orderNo: { type: 'string', description: '出库单号' },
-            node: { type: 'string', enum: ['picked_up', 'in_transit', 'signed'], description: '轨迹节点' },
-            note: { type: 'string', description: '备注，如中转站名' },
-          },
-          required: ['orderNo', 'node'],
-        },
-        permission: 'write',
-      },
-      {
-        id: 'wms.carrier.list',
-        label: '查运单',
-        description: '按运单号 / 出库单号 / 承运商查运单登记与轨迹时间线',
-        parameters: {
-          type: 'object',
-          properties: {
-            orderNo: { type: 'string', description: '按出库单号查' },
-            waybillNo: { type: 'string', description: '按运单号查' },
-            carrierCode: { type: 'string', description: '按承运商筛' },
-          },
-        },
-        permission: 'read',
-      },
-    ],
+    tools: toolDefs.map((tool) => detachHandler(tool)),
     settings: {
       schema: {
         type: 'object',

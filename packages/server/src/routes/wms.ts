@@ -23,6 +23,8 @@ import {
   getReplenishment,
   listWarehouses,
   listWarehouseStock,
+  listCarriers,
+  listShipments,
   listZones,
   getProduct,
   listProducts,
@@ -57,12 +59,43 @@ import {
   WaveNotFoundError,
   withPickingLines,
 } from '@one/wms';
-import type { OrderDirection, PartnerKind } from '@one/wms';
+import type { OrderDirection, PartnerKind, SkuRecord, WmsWorkspace } from '@one/wms';
 import type { AppContext } from '../context.js';
 import { BadQueryError } from '../errors.js';
 
 /** 界面清单分页上限，与单据查询工具的 limit 上限一致。不传 limit 时仍返回整表数组。 */
 const LIST_PAGE_MAX = 200;
+
+function presentSkus(ws: WmsWorkspace, rows: readonly SkuRecord[]) {
+  const packagingOn = ws.profile.getSnapshot().modules['module.packaging']?.enabled === true;
+  return withProductCode(ws, rows).map((row) => {
+    const gtins = ws.gtins
+      .ofSku(row.id)
+      .map((item) => ({ gtin: item.gtin, qtyPerCode: item.qtyPerCode }));
+    const packLevels = packagingOn
+      ? ws.packs
+          .ofSku(row.id)
+          .filter((level) => {
+            const pkg = row.packages?.find((item) => item.unit === level.name);
+            return pkg != null && Math.abs(pkg.ratio - level.qtyPerLevel) <= 1e-9;
+          })
+          .map((level) => ({
+            name: level.name,
+            qtyPerLevel: level.qtyPerLevel,
+            barcode: level.barcode,
+            lengthMm: level.lengthMm,
+            widthMm: level.widthMm,
+            heightMm: level.heightMm,
+            weightG: level.weightG,
+          }))
+      : [];
+    return {
+      ...row,
+      ...(gtins.length > 0 ? { gtins } : {}),
+      ...(packLevels.length > 0 ? { packLevels } : {}),
+    };
+  });
+}
 
 function readListPage(
   limitRaw: string | undefined,
@@ -255,7 +288,7 @@ export function wmsRoutes(ctx: AppContext): Hono {
       if (skuCode !== undefined) {
         const code = skuCode.trim();
         const rows = code ? ctx.ws.skus.listMatching({ skuCode: code, includeArchived: true }) : [];
-        return c.json(withProductCode(ctx.ws, rows));
+        return c.json(presentSkus(ctx.ws, rows));
       }
       // productCode = 该商品下的规格 SKU（矩阵视图）。同为裸数组，忽略 limit / offset / q / barcode——
       // 一个商品的组合数本就有限。未知商品是查询参数错误，不伪装成「这商品没有规格」。
@@ -271,7 +304,7 @@ export function wmsRoutes(ctx: AppContext): Hono {
               .byProduct(product.id)
               .filter((sku) => includeArchived || (sku.status ?? 'active') === 'active')
           : [];
-        return c.json(withProductCode(ctx.ws, rows));
+        return c.json(presentSkus(ctx.ws, rows));
       }
       const barcode = c.req.query('barcode');
       const q = c.req.query('q');
@@ -282,13 +315,13 @@ export function wmsRoutes(ctx: AppContext): Hono {
         includeArchived: includeArchived || Boolean(barcode),
       };
       const page = readListPage(c.req.query('limit'), c.req.query('offset'));
-      if (!page) return c.json(withProductCode(ctx.ws, ctx.ws.skus.listMatching(matched)));
+      if (!page) return c.json(presentSkus(ctx.ws, ctx.ws.skus.listMatching(matched)));
       const { rows, total } = ctx.ws.skus.listMatchingPage({ ...matched, ...page });
       return c.json({
         total,
         ...page,
         hasMore: page.offset + rows.length < total,
-        rows: withProductCode(ctx.ws, rows),
+        rows: presentSkus(ctx.ws, rows),
       });
     })
     .post('/skus', async (c) => {
@@ -322,6 +355,41 @@ export function wmsRoutes(ctx: AppContext): Hono {
           resolveActor(ctx, c),
         ),
       );
+    })
+    .post('/gs1/parse', async (c) => {
+      const body = await c.req.json().catch(() => ({}));
+      return c.json(await ctx.ws.tools.invoke('wms.gs1.parse', body, resolveActor(ctx, c)));
+    })
+    .post('/gs1/bind', async (c) => {
+      const body = await c.req.json();
+      return c.json(await ctx.ws.tools.invoke('wms.gs1.bind', body, resolveActor(ctx, c)));
+    })
+    .post('/packaging/set', async (c) => {
+      const body = await c.req.json();
+      return c.json(await ctx.ws.tools.invoke('wms.packaging.set', body, resolveActor(ctx, c)));
+    })
+    .post('/packaging/convert', async (c) => {
+      const body = await c.req.json().catch(() => ({}));
+      return c.json(await ctx.ws.tools.invoke('wms.packaging.convert', body, resolveActor(ctx, c)));
+    })
+    .get('/packaging/cartons', (c) =>
+      c.json(
+        ctx.ws.packs.cartons().map((carton) => ({
+          cartonCode: carton.cartonCode,
+          name: carton.name,
+          lengthMm: carton.lengthMm,
+          widthMm: carton.widthMm,
+          heightMm: carton.heightMm,
+        })),
+      ),
+    )
+    .post('/packaging/cartons', async (c) => {
+      const body = await c.req.json();
+      return c.json(await ctx.ws.tools.invoke('wms.packaging.cartons', body, resolveActor(ctx, c)));
+    })
+    .post('/packaging/suggest', async (c) => {
+      const body = await c.req.json().catch(() => ({}));
+      return c.json(await ctx.ws.tools.invoke('wms.packaging.suggest', body, resolveActor(ctx, c)));
     })
     // ── 往来单位（M21：供应商/客户统一档案；q = 编码/名称模糊）──
     .get('/partners', (c) => {
@@ -493,7 +561,13 @@ export function wmsRoutes(ctx: AppContext): Hono {
       return c.json(await ctx.ws.tools.invoke('wms.replenish.create', body, resolveActor(ctx, c)), 201);
     })
     // ── 单据 ────────────────────────────────────────────
-    .get('/orders', (c) => {
+    .get('/orders', async (c) => {
+      if (
+        ctx.ws.profile.getSnapshot().modules['module.release']?.enabled !== true &&
+        ctx.ws.orders.list('out').some((order) => order.state === 'pending_release')
+      ) {
+        await ctx.ws.tools.invoke('wms.release.run', {}, resolveActor(ctx, c));
+      }
       const q = c.req.query('direction');
       const direction = q === 'in' || q === 'out' ? (q as OrderDirection) : undefined;
       const page = readListPage(c.req.query('limit'), c.req.query('offset'));
@@ -524,6 +598,14 @@ export function wmsRoutes(ctx: AppContext): Hono {
           ...page,
         }),
       );
+    })
+    .post('/releases/check', async (c) => {
+      const body = await c.req.json().catch(() => ({}));
+      return c.json(await ctx.ws.tools.invoke('wms.release.check', body, resolveActor(ctx, c)));
+    })
+    .post('/releases/run', async (c) => {
+      const body = await c.req.json().catch(() => ({}));
+      return c.json(await ctx.ws.tools.invoke('wms.release.run', body, resolveActor(ctx, c)));
     })
     .get('/orders/:orderNo', (c) => {
       const order = ctx.ws.orders.byNo(c.req.param('orderNo'));
@@ -572,6 +654,8 @@ export function wmsRoutes(ctx: AppContext): Hono {
           orderNo: c.req.param('orderNo'),
           to: body.to,
           lines: Array.isArray(body.lines) && body.lines.length > 0 ? body.lines : undefined,
+          ...(body.qcResult ? { qcResult: body.qcResult } : {}),
+          ...(typeof body.qcNote === 'string' && body.qcNote.trim() ? { qcNote: body.qcNote } : {}),
         },
         resolveActor(ctx, c),
       );
@@ -736,6 +820,42 @@ export function wmsRoutes(ctx: AppContext): Hono {
     .get('/warehouses/:warehouseCode/stock', (c) =>
       c.json(listWarehouseStock(ctx.ws, c.req.param('warehouseCode'))),
     )
+    .get('/carriers', (c) => c.json(listCarriers(ctx.ws)))
+    .post('/carriers', async (c) => {
+      const body = await c.req.json();
+      return c.json(await ctx.ws.tools.invoke('wms.carrier.create', body, resolveActor(ctx, c)), 201);
+    })
+    .put('/carriers/:carrierCode', async (c) => {
+      const body = await c.req.json();
+      return c.json(
+        await ctx.ws.tools.invoke(
+          'wms.carrier.update',
+          { ...body, carrierCode: c.req.param('carrierCode') },
+          resolveActor(ctx, c),
+        ),
+      );
+    })
+    .get('/shipments', (c) =>
+      c.json(
+        listShipments(ctx.ws, {
+          orderNo: c.req.query('orderNo') || undefined,
+          waybillNo: c.req.query('waybillNo') || undefined,
+          carrierCode: c.req.query('carrierCode') || undefined,
+        }),
+      ),
+    )
+    .post('/shipments/assign', async (c) => {
+      const body = await c.req.json();
+      return c.json(await ctx.ws.tools.invoke('wms.carrier.assign', body, resolveActor(ctx, c)));
+    })
+    .post('/shipments/ship', async (c) => {
+      const body = await c.req.json();
+      return c.json(await ctx.ws.tools.invoke('wms.carrier.ship', body, resolveActor(ctx, c)));
+    })
+    .post('/shipments/track', async (c) => {
+      const body = await c.req.json();
+      return c.json(await ctx.ws.tools.invoke('wms.carrier.trackAdd', body, resolveActor(ctx, c)));
+    })
     .get('/zones', (c) => c.json(listZones(ctx.ws)))
     .post('/zones', async (c) => {
       const body = await c.req.json();

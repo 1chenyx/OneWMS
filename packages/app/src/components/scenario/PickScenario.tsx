@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Button, InputNumber, Progress, Space, Table, Tag, Typography } from 'antd';
 import type { PickingLine } from '../../api/client';
-import { ApiError } from '../../api/client';
+import { api, ApiError } from '../../api/client';
 import { usePickPickingLine, usePickings } from '../../api/hooks';
 import { fmtQty } from '../../lib/format';
 import {
@@ -22,8 +22,22 @@ interface Banner {
 
 const DEF = scenarioById('pick');
 
+interface ScannedPallet {
+  lpnCode: string;
+  quantity: number;
+}
+
+/** 这一行的应拣量刚好是若干整托时，现场扫托盘号，不再按件录数量。建议托只是默认，也可以扫别的整托。 */
+function fullPalletTask(line: PickingLine | null): { lpnCode: string; quantity: number }[] | null {
+  if (!line || line.pickedQty > 0) return null;
+  const rows = line.suggestedLpns ?? [];
+  const sum = rows.reduce((total, row) => total + row.quantity, 0);
+  if (rows.length === 0 || Math.abs(sum - line.qtyToPick) > 1e-6) return null;
+  return rows;
+}
+
 /**
- * 拣选场景：扫拣货单 → 按路径逐位「扫位 → 扫货 → 录数量」。
+ * 拣选场景：扫拣货单 → 按路径逐位扫库位。整托扫托盘号，散件扫货并录数量。
  *
  * 路径由 settings.pickPathStrategy 定：locationCode 按库位编码排（默认），
  * pickZoneFirst 先按库区再按库位——现场走一条不回头的动线。
@@ -37,6 +51,7 @@ export default function PickScenario() {
   const [atLocation, setAtLocation] = useState(false);
   const [scanned, setScanned] = useState<string | null>(null);
   const [qty, setQty] = useState<number | null>(null);
+  const [scannedPallets, setScannedPallets] = useState<ScannedPallet[]>([]);
   const [banner, setBanner] = useState<Banner | null>(null);
 
   const pickingsQ = usePickings();
@@ -69,6 +84,11 @@ export default function PickScenario() {
   const done = walk.length > 0 && !current;
   const scannedLine = current && skuQ.data?.skuCode === current.skuCode ? current : null;
   const remainingQty = current ? Math.max(0, current.qtyToPick - current.pickedQty) : 0;
+  const palletTask = fullPalletTask(current);
+
+  useEffect(() => {
+    setScannedPallets([]);
+  }, [current?.id]);
 
   // 扫错货当场响一声并退回扫货步：拣错一行的代价远大于一声提示音
   useEffect(() => {
@@ -86,6 +106,7 @@ export default function PickScenario() {
     setBanner(null);
     setAtLocation(false);
     setScanned(null);
+    setScannedPallets([]);
     setQty(null);
     setPickingNo(v.trim());
   };
@@ -101,6 +122,98 @@ export default function PickScenario() {
     setBanner(null);
     setAtLocation(true);
     beep(true);
+  };
+
+  const onScanPallet = async (v: string) => {
+    if (!picking || !current || !palletTask) return;
+    const code = v.trim();
+    if (!code) return;
+    if (scannedPallets.some((item) => item.lpnCode.toLowerCase() === code.toLowerCase())) {
+      setBanner({ kind: 'error', text: `${code} 已经扫过了` });
+      beep(false);
+      return;
+    }
+    const suggested = palletTask.find((row) => row.lpnCode.toLowerCase() === code.toLowerCase());
+    let taken: ScannedPallet;
+    if (suggested) {
+      taken = { lpnCode: suggested.lpnCode, quantity: suggested.quantity };
+    } else {
+      try {
+        const stock = await api.lpnStock(code);
+        if (stock.locationCode.toLowerCase() !== current.suggestedLocationCode.toLowerCase()) {
+          setBanner({
+            kind: 'error',
+            text: `${stock.lpnCode} 在 ${stock.locationCode}，这行要在 ${current.suggestedLocationCode}`,
+          });
+          beep(false);
+          return;
+        }
+        const row = stock.lines.find(
+          (line) =>
+            line.skuCode.toLowerCase() === current.skuCode.toLowerCase() &&
+            line.batchNo.toLowerCase() === current.suggestedBatchNo.toLowerCase(),
+        );
+        if (!row) {
+          setBanner({ kind: 'error', text: `${stock.lpnCode} 上没有 ${current.skuCode} / ${current.suggestedBatchNo}` });
+          beep(false);
+          return;
+        }
+        taken = { lpnCode: stock.lpnCode, quantity: row.quantity };
+      } catch (error) {
+        setBanner({
+          kind: 'error',
+          text: error instanceof ApiError ? error.message : error instanceof Error ? error.message : String(error),
+        });
+        beep(false);
+        return;
+      }
+    }
+    const already = scannedPallets.reduce((total, item) => total + item.quantity, 0);
+    const remain = current.qtyToPick - already;
+    if (taken.quantity > remain + 1e-6) {
+      setBanner({
+        kind: 'error',
+        text: `${taken.lpnCode} 一共 ${fmtQty(taken.quantity, current.unit)}，这行还要 ${fmtQty(remain, current.unit)}。按托拣货要整托带走`,
+      });
+      beep(false);
+      return;
+    }
+    const next = [...scannedPallets, taken];
+    const sum = next.reduce((total, item) => total + item.quantity, 0);
+    if (Math.abs(sum - current.qtyToPick) > 1e-6) {
+      setScannedPallets(next);
+      setBanner({
+        kind: 'info',
+        text: `已扫 ${next.map((item) => item.lpnCode).join('、')}，还差 ${fmtQty(current.qtyToPick - sum, current.unit)}`,
+      });
+      beep(true);
+      return;
+    }
+    const lpnCodes = next.map((item) => item.lpnCode);
+    try {
+      const result = await pick.mutateAsync({
+        pickingNo: picking.pickingNo,
+        body: {
+          orderNo: current.orderNo,
+          skuCode: current.skuCode,
+          suggestedBatchNo: current.suggestedBatchNo,
+          pickedQty: current.qtyToPick,
+          lpnCodes,
+        },
+      });
+      setBanner({
+        kind: 'success',
+        text: `${current.skuCode} 已按托拣 ${result.lpnCodes?.join('、') || lpnCodes.join('、')}`,
+      });
+      beep(true);
+      setAtLocation(false);
+      setScannedPallets([]);
+      setScanned(null);
+      setQty(null);
+    } catch (error) {
+      setBanner({ kind: 'error', text: error instanceof ApiError ? error.message : String(error) });
+      beep(false);
+    }
   };
 
   const onScanSku = (v: string) => {
@@ -174,14 +287,21 @@ export default function PickScenario() {
                 placeholder={current.suggestedLocationCode}
                 onScan={onScanLocation}
               />
-              {atLocation ? (
+              {atLocation && palletTask ? (
+                <ScanStep
+                  label={`第 2 步：扫托盘。建议 ${palletTask.map((row) => row.lpnCode).join('、')}，也可以换别的整托`}
+                  placeholder="托盘号"
+                  onScan={(value) => void onScanPallet(value)}
+                />
+              ) : null}
+              {atLocation && !palletTask ? (
                 <ScanStep
                   label={`第 2 步：扫 ${current.skuCode}（${current.skuName}）`}
                   placeholder="扫货物条码"
                   onScan={onScanSku}
                 />
               ) : null}
-              {scannedLine ? (
+              {scannedLine && !palletTask ? (
                 <Space style={{ marginBottom: 12 }} align="center">
                   <Typography.Text strong>
                     {scannedLine.skuCode} {scannedLine.skuName}

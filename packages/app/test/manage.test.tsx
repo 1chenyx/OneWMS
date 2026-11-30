@@ -12,6 +12,7 @@ import ExpiryPage from '../src/pages/ExpiryPage';
 import ScanInput from '../src/components/ScanInput';
 import { AppNavProvider, useAppNav } from '../src/app-nav';
 import type { InitialFilter } from '../src/app-nav';
+import { api } from '../src/api/client';
 
 /**
  * 管理界面测试：mock 数据层 hooks。
@@ -269,6 +270,8 @@ vi.mock('../src/api/hooks', () => ({
   useCreateSku: () => ({ mutateAsync: createSkuMock, isPending: false }),
   useNextNumber: () => ({ isLoading: false, data: undefined }),
   useUpdateSku: () => ({ mutateAsync: updateSkuMock, isPending: false }),
+  useGs1Bind: () => ({ mutate: vi.fn(), isPending: false }),
+  usePackagingSet: () => ({ mutate: vi.fn(), isPending: false }),
   useArchiveSku: () => ({ mutateAsync: archiveSkuMock, isPending: false }),
   useUnarchiveSku: () => ({ mutateAsync: unarchiveSkuMock, isPending: false }),
   useOrders: () => ({ isLoading: false, data: ordersFixture }),
@@ -850,26 +853,32 @@ describe('InventoryPage：清单与调整', () => {
   it('箱码：扫箱码定位到 SKU 并打开调整弹窗，数量变化认「-1箱」折基本单位', async () => {
     skusData = [...skusFixture, { ...colaSku, packageBarcodes: { 箱: '690BOX' } }];
     adjustMock.mockResolvedValue({ skuCode: 'C-3', quantity: 0 });
-    const user = userEvent.setup();
-    render(wrap(<InventoryPage />));
+    // 690BOX 不是 GS1。解析返回 plain 后，页面仍按箱码去对。
+    const parse = vi.spyOn(api, 'gs1Parse').mockResolvedValue({ ok: true, kind: 'plain' });
+    try {
+      const user = userEvent.setup();
+      render(wrap(<InventoryPage />));
 
-    await user.type(screen.getByPlaceholderText(/扫码枪输入/), '690BOX{enter}');
-    expect(await screen.findByText('调整库存：C-3 · 可乐')).toBeInTheDocument();
-    // 箱码命中有提示（只定位，不自动带出变化量——入库/出库方向由人定）
-    expect(await screen.findByText(/识别到箱码：C-3/)).toBeInTheDocument();
-    expect(screen.getByText(/可按包装写：瓶（箱=24、包=6）/)).toBeInTheDocument();
+      await user.type(screen.getByPlaceholderText(/扫条码、编码或 GS1 码，打开调整/), '690BOX{enter}');
+      expect(await screen.findByText('调整库存：C-3 · 可乐')).toBeInTheDocument();
+      // 箱码命中有提示（只定位，不自动带出变化量——入库/出库方向由人定）
+      expect(await screen.findByText(/识别到箱码：C-3/)).toBeInTheDocument();
+      expect(screen.getByText(/可按包装写：瓶（箱=24、包=6）/)).toBeInTheDocument();
 
-    // 单位认不出 → 拦下不发请求
-    await user.type(screen.getByLabelText('数量变化'), '-1袋');
-    await user.click(screen.getByRole('button', { name: 'OK' }));
-    expect(await screen.findByText(/认不出/)).toBeInTheDocument();
-    expect(adjustMock).not.toHaveBeenCalled();
+      // 单位认不出 → 拦下不发请求
+      await user.type(screen.getByLabelText('数量变化'), '-1袋');
+      await user.click(screen.getByRole('button', { name: 'OK' }));
+      expect(await screen.findByText(/认不出/)).toBeInTheDocument();
+      expect(adjustMock).not.toHaveBeenCalled();
 
-    const delta = screen.getByLabelText('数量变化');
-    await user.clear(delta);
-    await user.type(delta, '-1箱');
-    await user.click(screen.getByRole('button', { name: 'OK' }));
-    await waitFor(() => expect(adjustMock).toHaveBeenCalledWith({ skuCode: 'C-3', delta: -24, reason: undefined }));
+      const delta = screen.getByLabelText('数量变化');
+      await user.clear(delta);
+      await user.type(delta, '-1箱');
+      await user.click(screen.getByRole('button', { name: 'OK' }));
+      await waitFor(() => expect(adjustMock).toHaveBeenCalledWith({ skuCode: 'C-3', delta: -24, reason: undefined }));
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it('预占：模块开启时库存表显示占用数量', () => {

@@ -28,9 +28,11 @@ export type { CreateAgentFromDefOptions, SessionTool, WmsAgent } from './wms-age
 export {
   AGENT_CATALOG_REVISION,
   AI_MODULE_ID,
+  agentToolCatalog,
   aiModuleManifest,
   builtinAgentDefs,
   readAgentDefs,
+  toolsVisibleToAgent,
 } from './agent-defs.js';
 export type { AgentDefinition, AgentToolRef } from './agent-defs.js';
 

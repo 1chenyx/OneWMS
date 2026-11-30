@@ -293,15 +293,20 @@ export default function OrdersPage({ direction }: { direction: 'in' | 'out' }) {
         const reviewOn = moduleOn('module.review');
         const packOn = moduleOn('module.pack');
         const loadOn = moduleOn('module.load');
+        const releaseOn = moduleOn('module.release');
         const canQc = qcOn && r.direction === 'in' && r.state === 'received' && nexts.includes('inspected');
         const canPutaway = r.direction === 'in' && nexts.includes('putaway') && !(qcOn && r.state === 'received');
-        const canWave = waveOn && r.direction === 'out' && r.state === 'created' && nexts.includes('waved');
+        const canRelease = releaseOn && r.direction === 'out' && r.state === 'pending_release';
+        const canWave =
+          waveOn && r.direction === 'out' && (r.state === 'created' || r.state === 'released') && nexts.includes('waved');
         const canOpenWave = waveOn && r.direction === 'out' && r.state === 'waved';
         const canGoPick =
           pickingOn &&
           r.direction === 'out' &&
           (r.state === 'picking' ||
-            (!waveOn && (r.state === 'waved' || r.state === 'created') && nexts.includes('picking')));
+            (!waveOn &&
+              (r.state === 'waved' || r.state === 'created' || r.state === 'released') &&
+              nexts.includes('picking')));
         const canReview =
           reviewOn && r.direction === 'out' && nexts.includes('reviewed') && !canWave && !canGoPick;
         const canPack = packOn && r.direction === 'out' && nexts.includes('packed') && !canReview;
@@ -310,11 +315,11 @@ export default function OrdersPage({ direction }: { direction: 'in' | 'out' }) {
           ? settingState(snapshot.data, 'outboundDecreaseState', 'shipped')
           : 'shipped';
         const canCancel = nexts.includes('canceled');
-        let flowNexts = nexts.filter((to) => !['putaway', 'inspected', 'waved', 'reviewed', 'packed', 'loaded', 'canceled'].includes(to));
+        let flowNexts = nexts.filter((to) => !['putaway', 'inspected', 'qc_failed', 'waved', 'reviewed', 'packed', 'loaded', 'canceled', 'released'].includes(to));
         if (canQc || (putawayOn && (r.state === 'received' || r.state === 'inspected'))) {
           flowNexts = flowNexts.filter((to) => to !== 'done');
         }
-        if (canWave || canOpenWave || canGoPick || canReview || canPack || canLoad) {
+        if (canRelease || canWave || canOpenWave || canGoPick || canReview || canPack || canLoad) {
           flowNexts = flowNexts.filter((to) => to !== 'picking' && to !== 'picked' && to !== shipState && to !== 'done');
         }
         const showReturn = canStartReturn(snapshot.data, r);
@@ -324,6 +329,7 @@ export default function OrdersPage({ direction }: { direction: 'in' | 'out' }) {
           !canPutaway &&
           !canGoPick &&
           !canQc &&
+          !canRelease &&
           !canWave &&
           !canOpenWave &&
           !canReview &&
@@ -364,6 +370,13 @@ export default function OrdersPage({ direction }: { direction: 'in' | 'out' }) {
                   onClick={() => navigate('putaway', { orderNo: r.orderNo })}
                 >
                   去上架
+                </Button>
+              </Tooltip>
+            ) : null}
+            {canRelease ? (
+              <Tooltip title="到释放页看可承诺量。够了才放行，不够就继续等。">
+                <Button size="small" type="primary" ghost style={{ marginRight: 8 }} onClick={() => navigate('release', { orderNo: r.orderNo })}>
+                  去释放
                 </Button>
               </Tooltip>
             ) : null}
@@ -422,7 +435,13 @@ export default function OrdersPage({ direction }: { direction: 'in' | 'out' }) {
               </Tooltip>
             ) : null}
             {canCancel ? (
-              <Tooltip title="开错了就取消。单据留在列表里，状态改为已取消，单号不回收。">
+              <Tooltip
+                title={
+                  r.state === 'qc_failed'
+                    ? '不合格的货还在收货库位。取消会按已收数量扣回。'
+                    : '开错了就取消。单据留在列表里，状态改为已取消，单号不回收。'
+                }
+              >
                 <Button
                   size="small"
                   danger

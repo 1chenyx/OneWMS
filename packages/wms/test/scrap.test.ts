@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { OneCore } from '@one/core';
+import { OneCore, type PatchOp } from '@one/core';
 import {
   WmsDomain,
   InsufficientStockError,
@@ -7,8 +7,13 @@ import {
   ScrapNoLinesError,
   ScrapNotFoundError,
   ScrapStateError,
-  SerialManagedNotSupportedError,
+  SerialDisabledError,
+  SerialDuplicateError,
+  SerialNotTrackedError,
+  SerialRequiredError,
+  SerialStockError,
   SkuNotFoundError,
+  querySerial,
   DEFAULT_LOCATION_ID,
   DEFAULT_BATCH_NO,
 } from '../src/index.js';
@@ -78,16 +83,92 @@ describe('创建与确认', () => {
     );
   });
 
-  it('按序列号管理的商品不能报损，也不落单', async () => {
+  it('按序列号管理的商品没带号不能建单', async () => {
     await ws.tools.invoke('wms.sku.create', { skuCode: 'S-1', name: '序列件', serialTracked: true });
     const before = ws.events.count();
     await expect(
       ws.tools.invoke('wms.scrap.create', {
         lines: [{ skuCode: 'S-1', locationCode: 'L-1', quantity: 1 }],
       }),
-    ).rejects.toThrow(SerialManagedNotSupportedError);
+    ).rejects.toThrow(SerialRequiredError);
+    await expect(
+      ws.tools.invoke('wms.scrap.create', {
+        lines: [{ skuCode: 'A-1', locationCode: 'L-1', quantity: 1, serials: ['N-1'] }],
+      }),
+    ).rejects.toThrow(SerialNotTrackedError);
     expect(ws.events.count()).toBe(before);
     expect(ws.scraps.list()).toHaveLength(0);
+  });
+
+  it('序列号建单占用，确认后出库；取消后可以再占用', async () => {
+    await ws.tools.invoke('wms.sku.create', { skuCode: 'S-1', name: '序列件', serialTracked: true });
+    await ws.tools.invoke('wms.inventory.adjust', {
+      skuCode: 'S-1',
+      delta: 2,
+      serials: ['S-A', 'S-B'],
+      locationCode: 'L-1',
+      reason: '期初',
+    });
+    await expect(
+      ws.tools.invoke('wms.scrap.create', {
+        lines: [
+          { skuCode: 'S-1', locationCode: 'L-1', quantity: 1, serials: ['S-A'] },
+          { skuCode: 'S-1', locationCode: 'L-1', quantity: 1, serials: ['S-A'] },
+        ],
+      }),
+    ).rejects.toThrow(SerialDuplicateError);
+
+    const held = (await ws.tools.invoke('wms.scrap.create', {
+      scrapNo: 'SC-HOLD',
+      lines: [{ skuCode: 'S-1', locationCode: 'L-1', quantity: 1, serials: ['S-A'] }],
+    })) as { scrapNo: string };
+    await expect(
+      ws.tools.invoke('wms.scrap.create', {
+        lines: [{ skuCode: 'S-1', locationCode: 'L-1', quantity: 1, serials: ['S-A'] }],
+      }),
+    ).rejects.toThrow(SerialStockError);
+    await ws.tools.invoke('wms.scrap.cancel', { scrapNo: held.scrapNo });
+
+    const { scrapNo } = (await ws.tools.invoke('wms.scrap.create', {
+      scrapNo: 'SC-SER',
+      lines: [{ skuCode: 'S-1', locationCode: 'L-1', quantity: 2, serials: ['S-A', 'S-B'] }],
+    })) as { scrapNo: string };
+    const detail = (await ws.tools.invoke('wms.scrap.query', { scrapNo })) as {
+      lines: { serials?: string[] }[];
+    };
+    expect(detail.lines[0]?.serials).toEqual(['S-A', 'S-B']);
+    expect(querySerial(ws, 'S-A').status).toBe('in');
+    expect(qty('S-1', 'L-1')).toBe(2);
+
+    await ws.tools.invoke('wms.scrap.confirm', { scrapNo });
+    expect(querySerial(ws, 'S-A').status).toBe('out');
+    expect(querySerial(ws, 'S-B').status).toBe('out');
+    expect(qty('S-1', 'L-1')).toBe(0);
+    expect(scrapReasons('S-1')).toContain(`scrap:${scrapNo}`);
+  });
+
+  it('序列号模块关掉后按数量报损，带号拒绝', async () => {
+    await ws.tools.invoke('wms.sku.create', { skuCode: 'S-1', name: '序列件', serialTracked: true });
+    const patch: PatchOp[] = [{ op: 'replace', path: '/modules/module.serial/enabled', value: false }];
+    const { proposalId } = ws.profile.propose('user:tester', patch, '关掉序列号');
+    ws.profile.confirm(proposalId, 'user:tester');
+    await ws.tools.invoke('wms.inventory.adjust', {
+      skuCode: 'S-1',
+      delta: 2,
+      locationCode: 'L-1',
+      reason: '期初',
+    });
+    await expect(
+      ws.tools.invoke('wms.scrap.create', {
+        lines: [{ skuCode: 'S-1', locationCode: 'L-1', quantity: 1, serials: ['S-A'] }],
+      }),
+    ).rejects.toThrow(SerialDisabledError);
+    const { scrapNo } = (await ws.tools.invoke('wms.scrap.create', {
+      lines: [{ skuCode: 'S-1', locationCode: 'L-1', quantity: 1 }],
+    })) as { scrapNo: string };
+    await ws.tools.invoke('wms.scrap.confirm', { scrapNo });
+    expect(qty('S-1', 'L-1')).toBe(1);
+    expect(ws.serials.byNo('S-A')).toBeUndefined();
   });
 
   it('余量不足整单拒绝（另一行也不落流水）', async () => {

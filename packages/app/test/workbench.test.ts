@@ -33,6 +33,7 @@ describe('stagePage 入库链路', () => {
     expect(stagePage('in', 'announced', ALL_ON)).toBe('inbound');
     expect(stagePage('in', 'received', ALL_ON)).toBe('qc');
     expect(stagePage('in', 'inspected', ALL_ON)).toBe('putaway');
+    expect(stagePage('in', 'qc_failed', ALL_ON)).toBe('inbound');
     expect(stagePage('in', 'putaway', ALL_ON)).toBe('inbound');
   });
 
@@ -50,6 +51,10 @@ describe('stagePage 入库链路', () => {
 describe('stagePage 出库链路', () => {
   it('全开时：created → 组波，picked → 复核，reviewed → 打包，packed → 装车', () => {
     expect(stagePage('out', 'created', ALL_ON)).toBe('wave');
+    expect(stagePage('out', 'released', ALL_ON)).toBe('wave');
+    expect(stagePage('out', 'released', off(ALL_ON, 'module.wave'))).toBe('pickings');
+    expect(stagePage('out', 'pending_release', { ...ALL_ON, 'module.release': { enabled: true } })).toBe('release');
+    expect(stagePage('out', 'pending_release', ALL_ON)).toBe('outbound');
     expect(stagePage('out', 'picking', ALL_ON)).toBe('pickings');
     expect(stagePage('out', 'picked', ALL_ON)).toBe('review');
     expect(stagePage('out', 'reviewed', ALL_ON)).toBe('pack');

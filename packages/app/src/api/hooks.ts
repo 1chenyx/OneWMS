@@ -579,7 +579,13 @@ export function useTransitionOrder() {
       orderNo: string;
       to: string;
       lines?: { skuCode: string; quantity: number; locationCode?: string; batchNo?: string }[];
-    }) => api.transitionOrder(params.orderNo, params.to, params.lines),
+      qcResult?: 'pass' | 'concession' | 'fail';
+      qcNote?: string;
+    }) =>
+      api.transitionOrder(params.orderNo, params.to, params.lines, {
+        qcResult: params.qcResult,
+        qcNote: params.qcNote,
+      }),
     // 出库扣减改桶余量 → 效期看板/运营看板/库存随之变
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['orders'] });
@@ -662,6 +668,140 @@ export function useWarehouses(enabled = true) {
     queryKey: ['warehouses'],
     queryFn: () => api.warehouses(),
     enabled,
+  });
+}
+
+/** 承运商档案。模块关闭时不要请求。 */
+export function useCarriers(enabled = true) {
+  return useQuery({
+    queryKey: ['carriers'],
+    queryFn: () => api.carriers(),
+    enabled,
+  });
+}
+
+/** 出库运单和轨迹。模块关闭时不要请求。 */
+export function useShipments(enabled = true) {
+  return useQuery({
+    queryKey: ['shipments'],
+    queryFn: () => api.shipments(),
+    enabled,
+  });
+}
+
+/** 待释放出库单和可承诺量缺口。模块关闭时不要请求。 */
+export function useReleaseQueue(enabled = true) {
+  return useQuery({
+    queryKey: ['releases'],
+    queryFn: () => api.releaseCheck({}),
+    enabled,
+  });
+}
+
+export function useGs1Bind() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: api.gs1Bind,
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['skus'] });
+    },
+  });
+}
+
+/** 登记包装尺寸。模块关闭时不要请求。 */
+export function usePackagingSet() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: api.packagingSet,
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['skus'] });
+    },
+  });
+}
+
+/** 纸箱型号。打包页在多级包装开着时才挂上。 */
+export function useCartons(enabled = true) {
+  return useQuery({
+    queryKey: ['packaging-cartons'],
+    queryFn: () => api.packagingCartons(),
+    enabled,
+  });
+}
+
+export function useSaveCartons() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: api.packagingSaveCartons,
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['packaging-cartons'] });
+    },
+  });
+}
+
+export function useReleaseRun() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: { orderNo?: string }) => api.releaseRun(body),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['releases'] });
+      void qc.invalidateQueries({ queryKey: ['orders'] });
+    },
+  });
+}
+
+export function useCreateCarrier() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: api.createCarrier,
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['carriers'] });
+    },
+  });
+}
+
+export function useUpdateCarrier() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (params: { carrierCode: string; body: Parameters<typeof api.updateCarrier>[1] }) =>
+      api.updateCarrier(params.carrierCode, params.body),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['carriers'] });
+      void qc.invalidateQueries({ queryKey: ['shipments'] });
+      void qc.invalidateQueries({ queryKey: ['orders'] });
+    },
+  });
+}
+
+export function useAssignShipment() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: api.assignShipment,
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['shipments'] });
+      void qc.invalidateQueries({ queryKey: ['orders'] });
+    },
+  });
+}
+
+export function useShipShipment() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: api.shipShipment,
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['shipments'] });
+      void qc.invalidateQueries({ queryKey: ['orders'] });
+      void qc.invalidateQueries({ queryKey: ['inventory'] });
+    },
+  });
+}
+
+export function useTrackShipment() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: api.trackShipment,
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['shipments'] });
+    },
   });
 }
 

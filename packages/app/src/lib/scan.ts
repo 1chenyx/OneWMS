@@ -17,6 +17,7 @@ export interface ScanTarget {
  * 包装级条码（箱码）→ 该货 + 对应包装单位。箱码只在「包装单位还在该货的
  * 包装清单里」时识读（与 wms.sku.resolve 同口径——商品删掉默认包装后，
  * 悬挂的旧码不再识读，避免按已废弃的换算比例入账）。
+ * 包装层级条码排在箱码之后。服务端只在模块开着、且含量仍和包装换算一致时才带上 packLevels。
  */
 export function findScanTarget(rows: readonly Sku[], code: string): ScanTarget | null {
   const byBase = rows.find((item) => item.barcode === code);
@@ -26,6 +27,11 @@ export function findScanTarget(rows: readonly Sku[], code: string): ScanTarget |
   for (const sku of rows) {
     for (const [unit, bc] of Object.entries(sku.packageBarcodes ?? {})) {
       if (bc === code && sku.packages?.some((p) => p.unit === unit)) return { sku, unit };
+    }
+  }
+  for (const sku of rows) {
+    for (const level of sku.packLevels ?? []) {
+      if (level.barcode && level.barcode === code) return { sku, unit: level.name };
     }
   }
   return null;

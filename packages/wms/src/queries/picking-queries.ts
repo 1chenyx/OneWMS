@@ -10,6 +10,8 @@ export interface PickingLineWithMeta extends PickingLineRecord {
   suggestedLocationCode: string;
   pickedLocationCode: string | null;
   allocations: { locationCode: string; batchNo: string; quantity: number }[];
+  /** 已经确认按整托拣走的托。建议托在 suggestedLpns 上 */
+  lpns: { lpnCode: string; batchNo: string; quantity: number }[];
 }
 
 export interface PickingWithLines extends PickingRecord {
@@ -35,6 +37,7 @@ export function withPickingLines(ws: WmsWorkspace, picking: PickingRecord): Pick
         batchNo: row.batchNo,
         quantity: row.quantity,
       })),
+      lpns: line.pickedLpns.map((row) => ({ lpnCode: row.lpnCode, batchNo: row.batchNo, quantity: row.quantity })),
     };
   });
   return { ...picking, lines };

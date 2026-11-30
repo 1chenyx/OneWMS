@@ -1,14 +1,19 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { OneCore } from '@one/core';
+import { OneCore, type PatchOp } from '@one/core';
 import {
   WmsDomain,
   SkuNotFoundError,
-  SerialManagedNotSupportedError,
+  SerialDisabledError,
+  SerialDuplicateError,
+  SerialNotTrackedError,
+  SerialRequiredError,
+  SerialStockError,
   TransferExistsError,
   TransferNoLinesError,
   TransferNotFoundError,
   TransferStateError,
   InsufficientStockError,
+  querySerial,
   DEFAULT_LOCATION_ID,
   DEFAULT_BATCH_NO,
 } from '../src/index.js';
@@ -85,16 +90,110 @@ describe('创建与守卫', () => {
     ).rejects.toThrow(SkuNotFoundError);
   });
 
-  it('按序列号管理的商品不能调拨，也不落单', async () => {
+  it('按序列号管理的商品没带号不能建单', async () => {
     await ws.tools.invoke('wms.sku.create', { skuCode: 'S-1', name: '序列件', serialTracked: true });
     const before = ws.events.count();
     await expect(
       ws.tools.invoke('wms.transfer.create', {
         lines: [{ skuCode: 'S-1', fromLocationCode: 'L-1', toLocationCode: 'L-2', quantity: 1 }],
       }),
-    ).rejects.toThrow(SerialManagedNotSupportedError);
+    ).rejects.toThrow(SerialRequiredError);
+    await expect(
+      ws.tools.invoke('wms.transfer.create', {
+        lines: [
+          { skuCode: 'A-1', fromLocationCode: 'L-1', toLocationCode: 'L-2', quantity: 1, serials: ['N-1'] },
+        ],
+      }),
+    ).rejects.toThrow(SerialNotTrackedError);
     expect(ws.events.count()).toBe(before);
     expect(ws.transfers.list()).toHaveLength(0);
+  });
+
+  it('序列号建单占用，发货出库，收货进目标库位；取消后可以再占用', async () => {
+    await ws.tools.invoke('wms.sku.create', { skuCode: 'S-1', name: '序列件', serialTracked: true });
+    await ws.tools.invoke('wms.inventory.adjust', {
+      skuCode: 'S-1',
+      delta: 2,
+      serials: ['S-A', 'S-B'],
+      locationCode: 'L-1',
+      reason: '期初',
+    });
+    await expect(
+      ws.tools.invoke('wms.transfer.create', {
+        lines: [
+          { skuCode: 'S-1', fromLocationCode: 'L-1', toLocationCode: 'L-2', quantity: 1, serials: ['S-A'] },
+          { skuCode: 'S-1', fromLocationCode: 'L-1', toLocationCode: 'L-2', quantity: 1, serials: ['S-A'] },
+        ],
+      }),
+    ).rejects.toThrow(SerialDuplicateError);
+
+    const held = (await ws.tools.invoke('wms.transfer.create', {
+      transferNo: 'TR-HOLD',
+      lines: [{ skuCode: 'S-1', fromLocationCode: 'L-1', toLocationCode: 'L-2', quantity: 1, serials: ['S-A'] }],
+    })) as { transferNo: string };
+    await expect(
+      ws.tools.invoke('wms.transfer.create', {
+        lines: [{ skuCode: 'S-1', fromLocationCode: 'L-1', toLocationCode: 'L-2', quantity: 1, serials: ['S-A'] }],
+      }),
+    ).rejects.toThrow(SerialStockError);
+    await ws.tools.invoke('wms.transfer.cancel', { transferNo: held.transferNo });
+
+    const { transferNo } = (await ws.tools.invoke('wms.transfer.create', {
+      transferNo: 'TR-SER',
+      lines: [
+        {
+          skuCode: 'S-1',
+          fromLocationCode: 'L-1',
+          toLocationCode: 'L-2',
+          quantity: 2,
+          serials: ['S-A', 'S-B'],
+        },
+      ],
+    })) as { transferNo: string };
+    const detail = (await ws.tools.invoke('wms.transfer.query', { transferNo })) as {
+      lines: { serials?: string[] }[];
+    };
+    expect(detail.lines[0]?.serials).toEqual(['S-A', 'S-B']);
+    expect(querySerial(ws, 'S-A').status).toBe('in');
+    expect(qty('S-1', 'L-1')).toBe(2);
+
+    await ws.tools.invoke('wms.transfer.ship', { transferNo });
+    expect(querySerial(ws, 'S-A').status).toBe('out');
+    expect(querySerial(ws, 'S-B').status).toBe('out');
+    expect(qty('S-1', 'L-1')).toBe(0);
+    expect(qty('S-1', 'L-2')).toBe(0);
+
+    await ws.tools.invoke('wms.transfer.receive', { transferNo });
+    expect(querySerial(ws, 'S-A')).toMatchObject({ status: 'in', locationCode: 'L-2', skuCode: 'S-1' });
+    expect(querySerial(ws, 'S-B').locationCode).toBe('L-2');
+    expect(qty('S-1', 'L-2')).toBe(2);
+  });
+
+  it('序列号模块关掉后按数量调拨，带号拒绝', async () => {
+    await ws.tools.invoke('wms.sku.create', { skuCode: 'S-1', name: '序列件', serialTracked: true });
+    const patch: PatchOp[] = [{ op: 'replace', path: '/modules/module.serial/enabled', value: false }];
+    const { proposalId } = ws.profile.propose('user:tester', patch, '关掉序列号');
+    ws.profile.confirm(proposalId, 'user:tester');
+    await ws.tools.invoke('wms.inventory.adjust', {
+      skuCode: 'S-1',
+      delta: 2,
+      locationCode: 'L-1',
+      reason: '期初',
+    });
+    await expect(
+      ws.tools.invoke('wms.transfer.create', {
+        lines: [
+          { skuCode: 'S-1', fromLocationCode: 'L-1', toLocationCode: 'L-2', quantity: 1, serials: ['S-A'] },
+        ],
+      }),
+    ).rejects.toThrow(SerialDisabledError);
+    const { transferNo } = (await ws.tools.invoke('wms.transfer.create', {
+      lines: [{ skuCode: 'S-1', fromLocationCode: 'L-1', toLocationCode: 'L-2', quantity: 1 }],
+    })) as { transferNo: string };
+    await ws.tools.invoke('wms.transfer.ship', { transferNo });
+    await ws.tools.invoke('wms.transfer.receive', { transferNo });
+    expect(qty('S-1', 'L-2')).toBe(1);
+    expect(ws.serials.byNo('S-A')).toBeUndefined();
   });
 
   it('源目标库位相同拒绝（同库位请用移库）', async () => {

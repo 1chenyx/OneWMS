@@ -3,7 +3,7 @@ import { runAgent, streamAgent, type AgentRunResult, type AgentStreamEvent, type
 import type { ContextLength } from './model-history.js';
 import { AI_ATTACHMENT_RULE, UI_ASK_DESCRIPTION, UI_ASK_PARAM_DESCRIPTION } from './prompts.js';
 import { buildSystemPrompt } from './system-prompt.js';
-import type { AgentDefinition } from './agent-defs.js';
+import { agentToolCatalog, type AgentDefinition } from './agent-defs.js';
 import type { AgentMemoryContext, AgentMessage, AgentToolMeta, LlmProvider } from './types.js';
 import { IDEMPOTENCY_KEY_PARAM } from '@one/core';
 
@@ -12,7 +12,8 @@ import { IDEMPOTENCY_KEY_PARAM } from '@one/core';
  *
  * 审计语义（DESIGN.md §9.3）：invoke 闭包把 actor 固定为 'ai:{助手id}'——
  * AI 经工具总线的每次操作（含被拒的尝试）都落 oplog，事件即审计日志。
- * 工具元数据取自 tools.list()（handler 不可见，AI 上下文安全）。
+ * 工具元数据取自助手可见清单（handler 不可见，AI 上下文安全）。
+ * 停用或已卸载模块的工具仍在总线上，但不进入这份清单。
  *
  * M16 起按 AgentDefinition 装配（多实例）：工具授权按 def.tools 过滤总线、
  * 人设前缀 + 全局纪律后缀、actor 标识助手而非模型——「谁干的」以助手为单位可审计。
@@ -98,8 +99,8 @@ export interface CreateAgentFromDefOptions {
  * 按定义装配一个助手实例（M16）：每条消息现场调用（chat 路由），
  * 定义改动经慢通道确认后下一轮对话即生效（快照新鲜度以消息为粒度）。
  *
- *  - 工具过滤：def.tools ∩ 总线在场项（授权了但不在场的工具静默丢弃——
- *    定义是脏面，卸载模块后旧清单不该炸装配）；
+ *  - 工具过滤：def.tools ∩ 助手可见清单。授权了但不在场、或模块已停用/卸载的工具静默丢弃。
+ *    定义是脏面，旧清单不该炸装配，也不该让模型继续调用已卸模块；
  *  - System Prompt = def.systemPrompt（人设前缀）+ '\n\n' + buildSystemPrompt(ws, memory)
  *    （全局纪律与数据快照后缀——人设可定制，纪律不删减；memory 是
  *    可选的长期上下文注入，AgentMemoryContext 结构化类型不引入包依赖）；
@@ -118,7 +119,7 @@ export function createAgentFromDef(
       `AGENT_DELEGATION_UNSUPPORTED: 助手 "${def.id}" 的工具 "${delegated}" 是多 AI 委托形态（agent:<id>，v2 预留），v1 不支持装配`,
     );
   }
-  const byId = new Map(ws.tools.list().map((t) => [t.id, t]));
+  const byId = new Map(agentToolCatalog(ws).map((t) => [t.id, t]));
   const tools: AgentToolMeta[] = def.tools.flatMap((id) => {
     const t = byId.get(id);
     return t

@@ -15,16 +15,19 @@ import {
   useWarehouses,
 } from '../api/hooks';
 import { ApiError, api, skuLabel } from '../api/client';
+import type { Gs1ParseResult, Sku } from '../api/client';
 import type { InventoryRow, InventorySliceDetail, InventorySliceRow, InventorySliceView } from '../api/client';
 import { isListPage, rowsOf, useListPage } from '../api/page';
 import type { InventoryListPage } from '../api/wms-api';
 import { useAppNav } from '../app-nav';
 import ScanInput from '../components/ScanInput';
+import Gs1FreshModal from '../components/Gs1FreshModal';
 import PageHeader from '../components/PageHeader';
 import ReplenishModal from '../components/ReplenishModal';
 import { InventorySheetPort } from '../components/sheet-specs';
 import { serverPagination, monoCell, numCell } from '../components/table-style';
 import { fmtMoney, fmtPrice, fmtQty, fmtUnitWithPackages } from '../lib/format';
+import { gs1FillsQuantity, readGs1Scan } from '../lib/gs1-scan';
 import { findScanTarget, packageHint, parseDeltaText } from '../lib/scan';
 import { downloadXlsx, xlsxName } from '../lib/sheet';
 import { downloadCsv, fileStamp, toCsv } from '../lib/csv';
@@ -40,6 +43,8 @@ export default function InventoryPage() {
   const { message } = AntApp.useApp();
   const { takeInitialFilter } = useAppNav();
   const [keyword, setKeyword] = useState(() => takeInitialFilter()?.skuCode ?? '');
+  const [freshGtin, setFreshGtin] = useState<string | null>(null);
+  const [lastScan, setLastScan] = useState('');
   const [lowOnly, setLowOnly] = useState(false);
   const [view, setView] = useState<InventorySliceView>('sku');
   const [locationCode, setLocationCode] = useState<string | undefined>();
@@ -106,29 +111,66 @@ export default function InventoryPage() {
     setAdjustOpen(true);
   };
 
-  const handleScan = (code: string) => {
-    // 基本条码 / 编码 / 箱码共用 lib/scan 解析；箱码只用来定位 SKU，变化量在弹窗里写（带符号，方向由人定）
-    const target = findScanTarget(skus ?? [], code);
-    if (!target) {
-      message.warning(`没有条码/编码为 ${code} 的 SKU`);
-      return;
-    }
-    const sku = target.sku;
-    const hint = packageHint(target);
+  const openSku = (sku: Sku, hint?: string) => {
     if (hint) message.info(hint);
     const blank = { skuId: sku.id, skuCode: sku.skuCode, name: sku.name, quantity: 0 } as InventoryRow;
-    const found = loaded.find((r) => r.skuCode === sku.skuCode);
+    const found = loaded.find((row) => row.skuCode === sku.skuCode);
     if (found || !isListPage(payload)) {
       openAdjust(found ?? blank);
       return;
     }
-    // 当前页没有这行时按编码再要一页，避免把别的页上的余量看成 0。
     void api
       .inventory({ skuCode: sku.skuCode, limit: 1, offset: 0 })
       .then((page) => {
         openAdjust(page.rows[0] ?? blank);
       })
       .catch((e: unknown) => message.error(e instanceof Error ? e.message : String(e)));
+  };
+
+  const applyScan = async (code: string) => {
+    setLastScan(code);
+    let parsed: Gs1ParseResult | null = null;
+    try {
+      parsed = await readGs1Scan(code);
+    } catch (err) {
+      message.error(err instanceof ApiError ? err.message : '解析失败');
+      return;
+    }
+    if (parsed?.kind === 'invalid') {
+      message.error(parsed.reason ?? '这个码解不开');
+      return;
+    }
+    if (parsed?.kind === 'gs1' && parsed.fresh) {
+      setFreshGtin(parsed.gtin ?? code);
+      return;
+    }
+    if (parsed?.kind === 'gs1' && parsed.skuCode) {
+      const skuCode = parsed.skuCode;
+      const sku = (skus ?? []).find((item) => item.skuCode === skuCode);
+      if (!sku || parsed.archived || (sku.status ?? 'active') === 'archived') {
+        message.warning(`${skuCode} 已停用或没在列表里`);
+        return;
+      }
+      const hint = gs1FillsQuantity(parsed)
+        ? `码上数量 ${parsed.quantity ?? ''}${parsed.unit ?? ''}，调整数仍由你填写`
+        : undefined;
+      openSku(sku, hint);
+      return;
+    }
+    if (parsed?.kind === 'gs1') {
+      message.warning('这串码没有商品码');
+      return;
+    }
+    const target = findScanTarget(skus ?? [], code);
+    if (!target) {
+      message.warning(`没有条码/编码为 ${code} 的 SKU`);
+      return;
+    }
+    openSku(target.sku, packageHint(target) || undefined);
+  };
+
+  const handleScan = (code: string) => {
+    void applyScan(code);
   };
 
   const reservationOn = snapshot.data?.modules['module.reservation']?.enabled === true;
@@ -367,7 +409,17 @@ export default function InventoryPage() {
                 ...(warehouseOn ? [{ value: 'warehouse' as const, label: '按仓库' }] : []),
               ]}
             />
-            <ScanInput onScan={handleScan} />
+            <ScanInput onScan={handleScan} placeholder="扫条码、编码或 GS1 码，打开调整" />
+            <Gs1FreshModal
+              gtin={freshGtin}
+              skus={(skus ?? []).filter((item) => (item.status ?? 'active') !== 'archived')}
+              onClose={() => setFreshGtin(null)}
+              onBound={() => {
+                const code = lastScan;
+                setFreshGtin(null);
+                if (code) void applyScan(code);
+              }}
+            />
             <Input
               allowClear
               placeholder="按编码/名称过滤"

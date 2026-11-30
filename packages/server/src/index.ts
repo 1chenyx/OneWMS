@@ -65,6 +65,7 @@ export { AUTH_FILE, createAuthStore, hashPassword, resolveAuthPath, verifyPasswo
 export type { AuthRole, AuthSession, AuthStore, AuthUser, PublicUser } from './rbac/auth-store.js';
 export { BUILTIN_ROLES, hasPermission, isValidGrant, PERMISSION_KINDS, sanitizeGrants } from './rbac/permissions.js';
 export type { PermissionKind, RoleSeed } from './rbac/permissions.js';
+export { runIntegrationRound } from './routes/integrations.js';
 
 /** 组装 Hono 应用（测试口：不起端口，app.request 直测） */
 export function createApp(ctx: AppContext): Hono {

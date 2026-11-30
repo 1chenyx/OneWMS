@@ -1,8 +1,9 @@
 import type { WmsWorkspace } from '../wms.js';
 import { readWmsSettings } from '../config/wms-settings.js';
-import { bucketLabel, codeOfLocation, isExpired, QTY_EPS } from './inventory-policy.js';
+import { bucketLabel, codeOfLocation, isExpired, QTY_EPS, quantizeQty } from './inventory-policy.js';
 import { ExpiredBatchError, InsufficientStockError, StockHeldError, StockReservedError } from '../errors.js';
 import { assertLooseEnough } from './lpn-policy.js';
+import { coverLinesWithPallets, type PalletPiece } from './pallet-pick.js';
 
 /**
  * 出库硬守卫（M21 自 order-tools.ts 提取，行为不变——现有测试兜底）：
@@ -23,6 +24,8 @@ export interface OutboundBucketLine {
   readonly locationId: string;
   readonly batchNo: string;
   readonly quantity: number;
+  /** 这次按整托带走的件数。散货校验只看剩下的数量。 */
+  readonly lpnCovered?: number;
 }
 
 /**
@@ -57,15 +60,19 @@ export function assertOnHand(
     if (onHand + QTY_EPS < line.quantity) {
       throw new InsufficientStockError(label, -line.quantity, onHand);
     }
-    assertLooseEnough(ws, {
-      skuCode: ws.skus.byId(line.skuId)?.skuCode ?? line.skuId,
-      skuId: line.skuId,
-      locationId: line.locationId,
-      locationCode: codeOfLocation(ws, line.locationId),
-      batchNo: line.batchNo,
-      take: line.quantity,
-      onHand,
-    });
+    const covered = Math.min(line.quantity, Math.max(0, line.lpnCovered ?? 0));
+    const looseTake = quantizeQty(line.quantity - covered);
+    if (looseTake > QTY_EPS) {
+      assertLooseEnough(ws, {
+        skuCode: ws.skus.byId(line.skuId)?.skuCode ?? line.skuId,
+        skuId: line.skuId,
+        locationId: line.locationId,
+        locationCode: codeOfLocation(ws, line.locationId),
+        batchNo: line.batchNo,
+        take: looseTake,
+        onHand,
+      });
+    }
     const reserved = ws.inventory.reservedOf(line.skuId, line.locationId, line.batchNo, except);
     if (onHand - reserved + QTY_EPS < line.quantity) {
       throw new StockReservedError(label, line.quantity, onHand, reserved);
@@ -90,11 +97,22 @@ export function assertOnHand(
   }
 }
 
-/** 出库履约守卫：过期拦截 + 逐桶余量 + 占用 + SKU 冻结。 */
+/**
+ * 出库履约守卫：过期拦截 + 逐桶余量 + 占用 + SKU 冻结。
+ * wholePallets 时，能整托凑上的数量先从散货校验里摘掉，并返回这些托。
+ * 调用方只在真正扣库存时清托。拣货关单用行上已经确认的托，不再在这里重选。
+ */
 export function assertOutboundBuckets(
   ws: WmsWorkspace,
   lines: readonly OutboundBucketLine[],
   exceptOrderIds: readonly string[] = [],
-): void {
-  assertOnHand(ws, lines, { expiry: true, hold: true, exceptOrderIds });
+  opts?: { readonly wholePallets?: boolean },
+): PalletPiece[] {
+  if (!opts?.wholePallets) {
+    assertOnHand(ws, lines, { expiry: true, hold: true, exceptOrderIds });
+    return [];
+  }
+  const covered = coverLinesWithPallets(ws, lines);
+  assertOnHand(ws, covered.lines, { expiry: true, hold: true, exceptOrderIds });
+  return covered.takes;
 }

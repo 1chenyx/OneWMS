@@ -2,12 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { fieldGet, moduleOn } from '../api.js';
 import { OnlineCommandPort } from '../command.js';
 import { FieldApiError, errorMessage } from '../errors.js';
-import { lookupLocation, lookupSku } from '../scan/lookup.js';
+import { gs1BaseQuantity, lookupLocation, resolveSkuScan } from '../scan/lookup.js';
 import { useScanConsole } from '../scan/ScanProvider.js';
 import { screenOpen } from '../screens.js';
 import { useFieldSession } from '../session.js';
 import { clearPutawayDraft, loadPutawayDraft } from '../putaway/draft.js';
+import { PickWork } from '../pick/PickWork.js';
 import { PutawayWork } from '../putaway/PutawayWork.js';
+import { StocktakeWork } from '../stocktake/StocktakeWork.js';
 import { clearReceiveDraft, loadReceiveDraft, saveReceiveDraft, type ReceiveDraftRecord } from './draft.js';
 import {
   buildRevise,
@@ -79,7 +81,9 @@ export function FloorWork({
   const partial = moduleOn(snapshot, 'module.partial');
   const receiveOpen = screenOpen('receive') && moduleOn(snapshot, 'core.wms');
   const putawayOpen = screenOpen('putaway') && moduleOn(snapshot, 'module.putaway');
-  const [lane, setLane] = useState<'putaway' | null>(null);
+  const pickOpen = screenOpen('pick') && moduleOn(snapshot, 'module.picking');
+  const stocktakeOpen = screenOpen('stocktake') && moduleOn(snapshot, 'core.wms');
+  const [lane, setLane] = useState<'putaway' | 'pick' | 'stocktake' | null>(null);
   const [putawaySeed, setPutawaySeed] = useState<string | null>(null);
   const consumePutawaySeed = useCallback(() => setPutawaySeed(null), []);
   const port = useMemo(() => new OnlineCommandPort(baseUrl), [baseUrl]);
@@ -103,14 +107,14 @@ export function FloorWork({
   const pendingRef = useRef(false);
   const progressRef = useRef(progress);
   progressRef.current = progress;
-  const flagsRef = useRef({ serialModule, warehouseCode, partial });
-  flagsRef.current = { serialModule, warehouseCode, partial };
+  const flagsRef = useRef({ serialModule, warehouseCode, partial, gs1: moduleOn(snapshot, 'module.gs1') });
+  flagsRef.current = { serialModule, warehouseCode, partial, gs1: moduleOn(snapshot, 'module.gs1') };
   const lastScanRef = useRef<{ token: string; raw: string } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const token = phase.name === 'wizard' ? stepToken(phase.cursor) : '';
 
   useEffect(() => {
-    onJob(tab === 'tasks' && (lane === 'putaway' || phase.name !== 'home'));
+    onJob(tab === 'tasks' && (lane === 'putaway' || lane === 'pick' || lane === 'stocktake' || phase.name !== 'home'));
   }, [lane, onJob, phase.name, tab]);
 
   useEffect(() => {
@@ -235,14 +239,41 @@ export function FloorWork({
     setBusy(true);
     setError(null);
     try {
-      const hit = await lookupSku(baseUrl, trimmed);
+      const resolved = await resolveSkuScan(baseUrl, trimmed, flagsRef.current.gs1);
       if (phaseRef.current.name !== 'wizard' || stepToken(phaseRef.current.cursor) !== stepToken(current.cursor)) return;
-      const message = checkSku(hit, expected);
+      if (resolved.message) {
+        setError(resolved.message);
+        return;
+      }
+      const message = checkSku(resolved.hit, expected);
       if (message) {
         setError(message);
         return;
       }
-      advance(current.order, current.drafts, current.cursor);
+      const index = current.cursor.lineIndex;
+      const line = current.order.lines[index]!;
+      const parsed = resolved.parsed?.kind === 'gs1' ? resolved.parsed : null;
+      if (parsed?.batchNo && line.batchNo !== 'DEFAULT' && parsed.batchNo !== line.batchNo) {
+        setError('批次不对');
+        return;
+      }
+      const qty = parsed ? gs1BaseQuantity(parsed) : null;
+      const batchNo = parsed?.batchNo;
+      const expiry = parsed?.expiry;
+      const drafts =
+        batchNo || qty != null
+          ? current.drafts.map((item, itemIndex) => {
+              if (itemIndex !== index) return item;
+              const next: ReceiveLineDraft = { ...item, serials: [...item.serials] };
+              if (line.batchNo === 'DEFAULT' && batchNo) {
+                next.batchNo = batchNo;
+                if (expiry) next.batchExpiryDate = expiry;
+              }
+              if (qty != null) next.qty = qty;
+              return next;
+            })
+          : current.drafts;
+      advance(current.order, drafts, current.cursor);
     } catch (err) {
       setError(errorMessage(err, '没发出去，看完再试'));
     } finally {
@@ -507,9 +538,9 @@ export function FloorWork({
     );
   }
 
-  if (!receiveOpen && !putawayOpen) return <p className="field-empty">没有待办</p>;
+  if (!receiveOpen && !putawayOpen && !pickOpen && !stocktakeOpen) return <p className="field-empty">没有待办</p>;
 
-  if (phase.name === 'home' && lane !== 'putaway' && warehouseOn && !warehouseCode) {
+  if (phase.name === 'home' && lane !== 'putaway' && lane !== 'pick' && lane !== 'stocktake' && warehouseOn && !warehouseCode) {
     return (
       <>
         <p className="field-kicker">选仓库</p>
@@ -544,6 +575,28 @@ export function FloorWork({
     );
   }
 
+  if (lane === 'pick') {
+    return (
+      <PickWork
+        onExit={() => {
+          setLane(null);
+          setPhase({ name: 'home' });
+        }}
+      />
+    );
+  }
+
+  if (lane === 'stocktake') {
+    return (
+      <StocktakeWork
+        onExit={() => {
+          setLane(null);
+          setPhase({ name: 'home' });
+        }}
+      />
+    );
+  }
+
   if (phase.name === 'home') {
     return (
       <>
@@ -562,6 +615,18 @@ export function FloorWork({
           <button type="button" className="field-launch" aria-label="待上架" onClick={() => setLane('putaway')}>
             <span className="field-launch-title">待上架</span>
             <span className="field-meta">把已收货放到库位</span>
+          </button>
+        ) : null}
+        {pickOpen ? (
+          <button type="button" className="field-launch" aria-label="待拣货" onClick={() => setLane('pick')}>
+            <span className="field-launch-title">待拣货</span>
+            <span className="field-meta">按建议库位拣满</span>
+          </button>
+        ) : null}
+        {stocktakeOpen ? (
+          <button type="button" className="field-launch" aria-label="待盘点" onClick={() => setLane('stocktake')}>
+            <span className="field-launch-title">待盘点</span>
+            <span className="field-meta">记下实盘，回到电脑关单</span>
           </button>
         ) : null}
         {warehouseOn && warehouseCode ? (

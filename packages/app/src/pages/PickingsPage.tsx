@@ -170,7 +170,7 @@ export default function PickingsPage() {
     <div className="app-fill list-page" style={{ display: 'flex', flexDirection: 'column', gap: 16, flex: 1, minHeight: 0 }}>
       <PageHeader
         title="拣货单"
-        subtitle="点进拣货单再逐行拣。一行可以拆成多桶。关单后出库单进入已拣货，再到出库单发货。"
+        subtitle="点进拣货单再逐行拣。一行可以拆成多桶，数量能凑成整托时可以按托确认。关单后出库单进入已拣货，再到出库单发货。"
         extra={
           <>
             <Select

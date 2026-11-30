@@ -20,6 +20,8 @@ const WAVE_STATE: Record<string, { text: string; color?: string }> = {
 
 const ORDER_STATE: Record<string, string> = {
   created: '已创建',
+  pending_release: '待释放',
+  released: '已释放',
   waved: '已组波',
   picking: '拣货中',
   picked: '已拣货',
@@ -40,7 +42,7 @@ function batchLabel(code: string): string {
 }
 
 /**
- * 波次页：把多张已创建的出库单收成一波。
+ * 波次页：把多张已创建或已释放的出库单收成一波。
  * 清单按库位加总，拣货员走一趟。拣货开着时，整波生成一张拣货单。
  */
 export default function WavePage() {
@@ -50,6 +52,7 @@ export default function WavePage() {
   const [hinted] = useState(() => takeInitialFilter()?.orderNo ?? '');
   const snapshot = useProfileSnapshot();
   const off = snapshot.data?.modules['module.wave']?.enabled === false;
+  const releaseOn = snapshot.data?.modules['module.release']?.enabled === true;
   const pickingOn = snapshot.data?.modules['module.picking']?.enabled === true;
   const { data: orders, isLoading: ordersLoading } = useOrders('out');
   const { data: waves, isLoading: wavesLoading } = useWaves();
@@ -72,7 +75,10 @@ export default function WavePage() {
   }, [waves]);
 
   const waiting = useMemo(
-    () => (Array.isArray(orders) ? orders : []).filter((order) => order.state === 'created' && !taken.has(order.orderNo)),
+    () =>
+      (Array.isArray(orders) ? orders : []).filter(
+        (order) => (order.state === 'created' || order.state === 'released') && !taken.has(order.orderNo),
+      ),
     [orders, taken],
   );
 
@@ -118,7 +124,9 @@ export default function WavePage() {
   const dismiss = (waveNo: string) => {
     modal.confirm({
       title: `取消波次 ${waveNo}？`,
-      content: '还停在已组波的出库单会回到已创建，可以重新勾选组波。',
+      content: releaseOn
+        ? '还停在已组波的出库单会回到已释放，可以重新勾选组波。'
+        : '还停在已组波的出库单会回到已创建，可以重新勾选组波。',
       onOk: async () => {
         try {
           await cancel.mutateAsync(waveNo);

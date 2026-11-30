@@ -314,6 +314,9 @@ export function migrateWms(db: SqliteDatabase): void {
         ext_data     TEXT NOT NULL DEFAULT '{}',
         batch_constraint TEXT,
         location_constraint TEXT,
+        qc_result    TEXT,
+        qc_note      TEXT,
+        priority     INTEGER,
         created_at   TEXT NOT NULL,
         updated_at   TEXT NOT NULL,
         UNIQUE (workspace_id, order_no)
@@ -346,6 +349,17 @@ export function migrateWms(db: SqliteDatabase): void {
     }
     if (orderColsConstraint.length > 0 && !orderColsConstraint.some((c) => c.name === 'location_constraint')) {
       db.exec(`ALTER TABLE wms_order ADD COLUMN location_constraint TEXT`);
+    }
+    const orderColsQc = db.pragma('table_info(wms_order)') as { name: string }[];
+    if (orderColsQc.length > 0 && !orderColsQc.some((c) => c.name === 'qc_result')) {
+      db.exec(`ALTER TABLE wms_order ADD COLUMN qc_result TEXT`);
+    }
+    if (orderColsQc.length > 0 && !orderColsQc.some((c) => c.name === 'qc_note')) {
+      db.exec(`ALTER TABLE wms_order ADD COLUMN qc_note TEXT`);
+    }
+    const orderColsPriority = db.pragma('table_info(wms_order)') as { name: string }[];
+    if (orderColsPriority.length > 0 && !orderColsPriority.some((c) => c.name === 'priority')) {
+      db.exec(`ALTER TABLE wms_order ADD COLUMN priority INTEGER`);
     }
 
     // 状态冲突队列（投影，可丢）：from 对不上的 state_changed 落在这里，不改单据状态。
@@ -582,6 +596,7 @@ export function migrateWms(db: SqliteDatabase): void {
         picked_location_id    TEXT,
         picked_batch_no       TEXT,
         confirmed             INTEGER NOT NULL DEFAULT 0,
+        suggested_lpns        TEXT,
         created_at            TEXT NOT NULL,
         updated_at            TEXT NOT NULL,
         UNIQUE (workspace_id, picking_id, order_line_id)
@@ -597,6 +612,9 @@ export function migrateWms(db: SqliteDatabase): void {
     if (pickingLineCols.length > 0 && !pickingLineCols.some((c) => c.name === 'confirmed')) {
       db.exec(`ALTER TABLE wms_picking_line ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0`);
     }
+    if (pickingLineCols.length > 0 && !pickingLineCols.some((c) => c.name === 'suggested_lpns')) {
+      db.exec(`ALTER TABLE wms_picking_line ADD COLUMN suggested_lpns TEXT`);
+    }
     db.exec(`
       CREATE TABLE IF NOT EXISTS wms_picking_allocation (
         workspace_id TEXT NOT NULL,
@@ -605,6 +623,15 @@ export function migrateWms(db: SqliteDatabase): void {
         batch_no     TEXT NOT NULL,
         quantity     REAL NOT NULL,
         PRIMARY KEY (workspace_id, line_id, location_id, batch_no)
+      );
+      CREATE TABLE IF NOT EXISTS wms_picking_lpn (
+        workspace_id TEXT NOT NULL,
+        line_id      TEXT NOT NULL,
+        lpn_id       TEXT NOT NULL,
+        lpn_code     TEXT NOT NULL,
+        batch_no     TEXT NOT NULL,
+        quantity     REAL NOT NULL,
+        PRIMARY KEY (workspace_id, line_id, lpn_id, batch_no)
       );
     `);
 
@@ -660,11 +687,16 @@ export function migrateWms(db: SqliteDatabase): void {
         to_location_id    TEXT NOT NULL,
         batch_no          TEXT NOT NULL,
         quantity          REAL NOT NULL,
+        serials           TEXT,
         UNIQUE (workspace_id, transfer_id, sku_id, from_location_id, to_location_id, batch_no)
       );
       CREATE INDEX IF NOT EXISTS idx_wms_transfer_line_tr
         ON wms_transfer_line (workspace_id, transfer_id);
     `);
+    const transferLineCols = db.pragma('table_info(wms_transfer_line)') as { name: string }[];
+    if (transferLineCols.length > 0 && !transferLineCols.some((c) => c.name === 'serials')) {
+      db.exec(`ALTER TABLE wms_transfer_line ADD COLUMN serials TEXT`);
+    }
 
     // ── 报损单（报废/损坏出库的单据化记录）。state 固定生命周期
     //    created/confirmed/canceled。扣减走普通 inventory.adjusted（reason: scrap:{单号}）。
@@ -688,10 +720,17 @@ export function migrateWms(db: SqliteDatabase): void {
         location_id   TEXT NOT NULL,
         batch_no      TEXT NOT NULL,
         quantity      REAL NOT NULL,
+        serials       TEXT,
         UNIQUE (workspace_id, scrap_id, sku_id, location_id, batch_no)
       );
       CREATE INDEX IF NOT EXISTS idx_wms_scrap_line_sc
         ON wms_scrap_line (workspace_id, scrap_id);
+    `);
+    const scrapLineCols = db.pragma('table_info(wms_scrap_line)') as { name: string }[];
+    if (scrapLineCols.length > 0 && !scrapLineCols.some((c) => c.name === 'serials')) {
+      db.exec(`ALTER TABLE wms_scrap_line ADD COLUMN serials TEXT`);
+    }
+    db.exec(`
 
       CREATE TABLE IF NOT EXISTS wms_report (
         id           TEXT NOT NULL PRIMARY KEY,
@@ -716,6 +755,90 @@ export function migrateWms(db: SqliteDatabase): void {
       );
       CREATE INDEX IF NOT EXISTS idx_wms_integration_code_ws
         ON wms_integration_code (workspace_id, connector_id, entity);
+
+      CREATE TABLE IF NOT EXISTS wms_carrier (
+        id            TEXT NOT NULL PRIMARY KEY,
+        workspace_id  TEXT NOT NULL,
+        carrier_code  TEXT NOT NULL,
+        name          TEXT NOT NULL,
+        service_type  TEXT NOT NULL,
+        settlement    TEXT,
+        contact       TEXT,
+        phone         TEXT,
+        note          TEXT,
+        created_at    TEXT NOT NULL,
+        updated_at    TEXT NOT NULL,
+        UNIQUE (workspace_id, carrier_code)
+      );
+      CREATE INDEX IF NOT EXISTS idx_wms_carrier_ws ON wms_carrier (workspace_id);
+
+      CREATE TABLE IF NOT EXISTS wms_shipment (
+        id             TEXT NOT NULL PRIMARY KEY,
+        workspace_id   TEXT NOT NULL,
+        order_id       TEXT NOT NULL,
+        order_no       TEXT NOT NULL,
+        carrier_id     TEXT,
+        waybill_no     TEXT,
+        package_count  INTEGER,
+        gross_weight   REAL,
+        created_at     TEXT NOT NULL,
+        updated_at     TEXT NOT NULL,
+        UNIQUE (workspace_id, order_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_wms_shipment_ws ON wms_shipment (workspace_id, order_no);
+
+      CREATE TABLE IF NOT EXISTS wms_shipment_track (
+        id            TEXT NOT NULL PRIMARY KEY,
+        workspace_id  TEXT NOT NULL,
+        shipment_id   TEXT NOT NULL,
+        order_id      TEXT NOT NULL,
+        node          TEXT NOT NULL,
+        note          TEXT,
+        created_at    TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_wms_shipment_track_sh
+        ON wms_shipment_track (workspace_id, shipment_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS wms_sku_gtin (
+        id            TEXT NOT NULL PRIMARY KEY,
+        workspace_id  TEXT NOT NULL,
+        sku_id        TEXT NOT NULL,
+        gtin          TEXT NOT NULL,
+        qty_per_code  REAL NOT NULL,
+        created_at    TEXT NOT NULL,
+        UNIQUE (workspace_id, gtin)
+      );
+      CREATE INDEX IF NOT EXISTS idx_wms_sku_gtin_sku
+        ON wms_sku_gtin (workspace_id, sku_id);
+
+      CREATE TABLE IF NOT EXISTS wms_sku_pack_level (
+        id             TEXT NOT NULL PRIMARY KEY,
+        workspace_id   TEXT NOT NULL,
+        sku_id         TEXT NOT NULL,
+        name           TEXT NOT NULL,
+        qty_per_level  REAL NOT NULL,
+        barcode        TEXT,
+        length_mm      INTEGER,
+        width_mm       INTEGER,
+        height_mm      INTEGER,
+        weight_g       INTEGER,
+        UNIQUE (workspace_id, sku_id, name)
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_wms_sku_pack_barcode
+        ON wms_sku_pack_level (workspace_id, barcode) WHERE barcode IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_wms_sku_pack_sku
+        ON wms_sku_pack_level (workspace_id, sku_id);
+
+      CREATE TABLE IF NOT EXISTS wms_carton (
+        id            TEXT NOT NULL PRIMARY KEY,
+        workspace_id  TEXT NOT NULL,
+        carton_code   TEXT NOT NULL,
+        name          TEXT NOT NULL,
+        length_mm     INTEGER NOT NULL,
+        width_mm      INTEGER NOT NULL,
+        height_mm     INTEGER NOT NULL,
+        UNIQUE (workspace_id, carton_code)
+      );
     `);
 
     // 外部对接的本机状态，不是投影。

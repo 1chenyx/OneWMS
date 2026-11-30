@@ -28,13 +28,16 @@ import {
   useStocktakes,
 } from '../api/hooks';
 import { ApiError } from '../api/client';
+import type { Gs1ParseResult } from '../api/client';
 import { filledCode, useSeededField } from '../components/use-seeded-code';
 import type { Stocktake, StocktakeDetail, StocktakeLine } from '../api/client';
 import { DocumentPrintHost, StocktakePrintSheet, stocktakePrintTitle } from '../components/print-sheets';
 import ScanInput from '../components/ScanInput';
+import Gs1FreshModal from '../components/Gs1FreshModal';
 import PageHeader from '../components/PageHeader';
 import { useClientPagination, monoCell, numCell } from '../components/table-style';
 import { fmtQty } from '../lib/format';
+import { gs1FillsQuantity, readGs1Scan } from '../lib/gs1-scan';
 import { describeQty, findScanTarget, packageHint, parseQtyText } from '../lib/scan';
 
 /**
@@ -315,6 +318,8 @@ function StocktakeDetailModal({
   /** 实盘数输入框的文本层（录入中）：「5箱」在这层；草稿始终是折算后的基本单位数 */
   const [texts, setTexts] = useState<Record<string, string | undefined>>({});
   const [scanFilter, setScanFilter] = useState('');
+  const [freshGtin, setFreshGtin] = useState<string | null>(null);
+  const [lastScan, setLastScan] = useState('');
 
   const isOpen = detail.data?.state === 'created';
   const lineKey = (l: StocktakeLine) => `${no}:${l.skuCode}@${l.locationCode}@${l.batchNo}`;
@@ -324,21 +329,66 @@ function StocktakeDetailModal({
     setScanFilter('');
   }, [no]);
 
-  const handleScan = (code: string) => {
-    // 基本条码 / 编码 / 箱码共用 lib/scan 解析；扫码只做定位（过滤到该 SKU 的行），不自动累计
+  const locateSku = (skuCode: string, parsed?: Gs1ParseResult) => {
+    let hit = (detail.data?.lines ?? []).filter((line) => line.skuCode === skuCode);
+    if (parsed?.batchNo) {
+      const batched = hit.filter((line) => line.batchNo === parsed.batchNo);
+      if (batched.length === 0) {
+        message.warning(`批次 ${parsed.batchNo} 不在这张盘点里`);
+        return;
+      }
+      hit = batched;
+    }
+    if (hit.length === 0) {
+      message.warning(`SKU ${skuCode} 不在盘点明细中`);
+      return;
+    }
+    setScanFilter(skuCode);
+    if (parsed && gs1FillsQuantity(parsed) && hit.length === 1 && hit[0]) {
+      const key = lineKey(hit[0]);
+      const text = parsed.unit ? `${parsed.quantity ?? ''}${parsed.unit}` : String(parsed.quantity ?? '');
+      setTexts((prev) => ({ ...prev, [key]: text }));
+      message.info(`${skuCode} 数量已填上，确认后才入账`);
+    }
+  };
+
+  const applyScan = async (code: string) => {
+    setLastScan(code);
+    let parsed: Gs1ParseResult | null = null;
+    try {
+      parsed = await readGs1Scan(code);
+    } catch (err) {
+      message.error(err instanceof ApiError ? err.message : '解析失败');
+      return;
+    }
+    if (parsed?.kind === 'invalid') {
+      message.error(parsed.reason ?? '这个码解不开');
+      return;
+    }
+    if (parsed?.kind === 'gs1' && parsed.fresh) {
+      setFreshGtin(parsed.gtin ?? code);
+      return;
+    }
+    if (parsed?.kind === 'gs1' && parsed.skuCode) {
+      if (parsed.archived) {
+        message.warning(`${parsed.skuCode} 已停用`);
+        return;
+      }
+      locateSku(parsed.skuCode, parsed);
+      return;
+    }
     const target = findScanTarget(skus ?? [], code);
     if (!target) {
       message.warning(`没有条码/编码为 ${code} 的 SKU`);
       return;
     }
-    const hit = (detail.data?.lines ?? []).filter((l) => l.skuCode === target.sku.skuCode);
-    if (hit.length === 0) {
-      message.warning(`SKU ${target.sku.skuCode} 不在盘点明细中`);
-      return;
-    }
     const hint = packageHint(target);
     if (hint) message.info(`${hint}，实盘数可直接写 N${target.unit}`);
-    setScanFilter(target.sku.skuCode);
+    locateSku(target.sku.skuCode);
+  };
+
+  const handleScan = (code: string) => {
+    void applyScan(code);
   };
 
   const skuOf = (l: StocktakeLine) => skus?.find((s) => s.skuCode === l.skuCode);
@@ -521,7 +571,17 @@ function StocktakeDetailModal({
             {d.note ? <Typography.Text type="secondary">备注：{d.note}</Typography.Text> : null}
           </Space>
           <Space wrap>
-            <ScanInput onScan={handleScan} placeholder="扫码定位 SKU 行（条码 / 编码 / 箱码）" />
+            <ScanInput onScan={handleScan} placeholder="扫条码、编码或 GS1 码，定位到这一行" />
+            <Gs1FreshModal
+              gtin={freshGtin}
+              skus={(skus ?? []).filter((item) => (item.status ?? 'active') !== 'archived')}
+              onClose={() => setFreshGtin(null)}
+              onBound={() => {
+                const code = lastScan;
+                setFreshGtin(null);
+                if (code) void applyScan(code);
+              }}
+            />
             {scanFilter ? (
               <Tag closable onClose={() => setScanFilter('')} color="blue">
                 只显示 {scanFilter}

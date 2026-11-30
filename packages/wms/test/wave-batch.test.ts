@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { OneCore } from '@one/core';
 import {
   InsufficientStockError,
+  LpnPackedError,
   OrderNotFoundError,
   WaveBatchPickError,
   WaveBatchRequiredError,
@@ -16,6 +17,8 @@ import {
   WavePickUnavailableError,
   WmsDomain,
   getWave,
+  listPickingsWithLines,
+  lpnStock,
 } from '../src/index.js';
 
 /**
@@ -205,6 +208,22 @@ describe('按波次拣货', () => {
     expect(ws.orders.byNo(second)!.state).toBe('waved');
     expect(ws.waves.byNo(created.waveNo)!.state).toBe('open');
     expect(ws.pickings.list()).toHaveLength(0);
+  });
+
+  it('整托可以组波并带上建议，托盘行要等拣货关单才清', async () => {
+    await stock('A-1', 10, 'A-01');
+    await ws.tools.invoke('wms.lpn.create', { lpnCode: 'P-1', locationCode: 'A-01' });
+    await ws.tools.invoke('wms.lpn.pack', { lpnCode: 'P-1', skuCode: 'A-1', quantity: 10 });
+    await expect(outbound('A-1', 4, 'A-01')).rejects.toBeInstanceOf(LpnPackedError);
+
+    const orderNo = await outbound('A-1', 10, 'A-01');
+    const created = (await ws.tools.invoke('wms.wave.create', { orderNos: [orderNo] })) as { waveNo: string };
+    expect(lpnStock(ws, 'P-1').lines).toEqual([{ skuCode: 'A-1', batchNo: 'DEFAULT', quantity: 10 }]);
+    const released = (await ws.tools.invoke('wms.wave.pick', { waveNo: created.waveNo })) as { pickingNo: string };
+    const line = listPickingsWithLines(ws).find((row) => row.pickingNo === released.pickingNo)!.lines[0]!;
+    expect(line.suggestedLpns.map((row) => row.lpnCode)).toEqual(['P-1']);
+    expect(lpnStock(ws, 'P-1').lines).toEqual([{ skuCode: 'A-1', batchNo: 'DEFAULT', quantity: 10 }]);
+    expect(ws.inventory.totalOf(ws.skus.byCode('A-1')!.id)).toBe(10);
   });
 
   it('有一张单已经取消时，不能整波拣货', async () => {

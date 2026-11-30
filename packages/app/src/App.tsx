@@ -5,8 +5,10 @@ import ProductsPage from './pages/ProductsPage';
 import SkusPage from './pages/SkusPage';
 import LocationsPage from './pages/LocationsPage';
 import PartnersPage from './pages/PartnersPage';
+import CarriersPage from './pages/CarriersPage';
 import PrintSettingsPage from './pages/PrintSettingsPage';
 import { InboundOrdersPage, OutboundOrdersPage } from './pages/OrdersPage';
+import ReleasePage from './pages/ReleasePage';
 import PutawayPage from './pages/PutawayPage';
 import { LoadPage, PackPage, QcPage, ReviewPage } from './pages/StagePage';
 import WavePage from './pages/WavePage';
@@ -59,11 +61,13 @@ const PAGE_COMPONENTS: Record<BuiltinPage, ComponentType> = {
   skus: SkusPage,
   locations: LocationsPage,
   partners: PartnersPage,
+  carriers: CarriersPage,
   print: PrintSettingsPage,
   inbound: InboundOrdersPage,
   qc: QcPage,
   putaway: PutawayPage,
   outbound: OutboundOrdersPage,
+  release: ReleasePage,
   wave: WavePage,
   pickings: PickingsPage,
   review: ReviewPage,

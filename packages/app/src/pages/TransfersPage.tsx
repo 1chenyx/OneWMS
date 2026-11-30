@@ -24,6 +24,7 @@ import {
   useLocations,
   useReceiveTransfer,
   useShipTransfer,
+  useProfileSnapshot,
   useSkus,
   useTransferDetail,
   useTransfers,
@@ -217,11 +218,21 @@ export default function TransfersPage() {
   );
 }
 
+function splitSerialText(text: string | undefined): string[] {
+  if (!text) return [];
+  return text
+    .split(/[\s,，]+/)
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+}
+
 /** 新建调拨：多行明细（SKU + 源库位 + 目标库位 + 批次 + 数量）+ 可选仓库归类与备注 */
 function CreateTransferModal({ open, onClose }: { open: boolean; onClose: () => void }) {
   const { message } = AntApp.useApp();
   const [form] = Form.useForm();
   const create = useCreateTransfer();
+  const snapshot = useProfileSnapshot();
+  const serialOn = snapshot.data?.modules['module.serial']?.enabled === true;
   const { data: skus } = useSkus();
   const { data: locations } = useLocations();
   const { data: buckets } = useInventoryBuckets(open);
@@ -258,13 +269,32 @@ function CreateTransferModal({ open, onClose }: { open: boolean; onClose: () => 
   const submit = async (values: {
     transferNo?: string;
     note?: string;
-    lines?: { skuCode: string; fromLocationCode?: string; toLocationCode?: string; batchNo?: string; quantity: number }[];
+    lines?: {
+      skuCode: string;
+      fromLocationCode?: string;
+      toLocationCode?: string;
+      batchNo?: string;
+      quantity: number;
+      serialsText?: string;
+    }[];
   }) => {
-    const lines = (values.lines ?? []).filter((l) => l.skuCode && l.quantity > 0);
-    if (lines.length === 0) {
+    const filled = (values.lines ?? []).filter((l) => l.skuCode && l.quantity > 0);
+    if (filled.length === 0) {
       message.error('至少填一行明细（SKU 和数量必填）');
       return;
     }
+    const lines = filled.map((line) => {
+      const tracked = serialOn && (skus ?? []).some((sku) => sku.skuCode === line.skuCode && sku.serialTracked);
+      const serials = tracked ? splitSerialText(line.serialsText) : [];
+      return {
+        skuCode: line.skuCode,
+        fromLocationCode: line.fromLocationCode,
+        toLocationCode: line.toLocationCode,
+        batchNo: line.batchNo,
+        quantity: line.quantity,
+        ...(serials.length > 0 ? { serials } : {}),
+      };
+    });
     const transferNo = filledCode(values.transferNo);
     try {
       const r = await create.mutateAsync({
@@ -363,6 +393,14 @@ function CreateTransferModal({ open, onClose }: { open: boolean; onClose: () => 
                   >
                     <InputNumber min={0.001} precision={3} placeholder="数量" style={{ width: 100 }} />
                   </Form.Item>
+                  {serialOn &&
+                  (skus ?? []).some(
+                    (sku) => sku.skuCode === watchedLines[field.name]?.skuCode && sku.serialTracked,
+                  ) ? (
+                    <Form.Item name={[field.name, 'serialsText']} style={{ marginBottom: 8 }}>
+                      <Input placeholder="序列号，空格或逗号分开" style={{ width: 220 }} />
+                    </Form.Item>
+                  ) : null}
                   {fields.length > 1 ? (
                     <Button
                       type="text"
@@ -455,6 +493,11 @@ function TransferDetailDrawer({
       align: 'right',
       onCell: numCell,
       render: (v: number, l) => fmtQty(v, l.unit),
+    },
+    {
+      title: '序列号',
+      key: 'serials',
+      render: (_, line) => (line.serials && line.serials.length > 0 ? line.serials.join('、') : '—'),
     },
   ];
   return (

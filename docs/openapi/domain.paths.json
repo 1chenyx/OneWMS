@@ -1,0 +1,758 @@
+[
+  {
+    "method": "DELETE",
+    "path": "/api/ai-config"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/ai-config/profiles/:id"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/auth/roles/:id"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/auth/users/:id"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/backups/:name"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/chat/threads/:id"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/dyn/:module/:type/:id"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/integrations/secrets"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/reports/:id"
+  },
+  {
+    "method": "DELETE",
+    "path": "/api/sync/peers"
+  },
+  {
+    "method": "GET",
+    "path": "/api/agents"
+  },
+  {
+    "method": "GET",
+    "path": "/api/ai-config"
+  },
+  {
+    "method": "GET",
+    "path": "/api/ai-config/models"
+  },
+  {
+    "method": "GET",
+    "path": "/api/auth/me"
+  },
+  {
+    "method": "GET",
+    "path": "/api/auth/roles"
+  },
+  {
+    "method": "GET",
+    "path": "/api/auth/status"
+  },
+  {
+    "method": "GET",
+    "path": "/api/auth/users"
+  },
+  {
+    "method": "GET",
+    "path": "/api/backups"
+  },
+  {
+    "method": "GET",
+    "path": "/api/carriers"
+  },
+  {
+    "method": "GET",
+    "path": "/api/chat/threads"
+  },
+  {
+    "method": "GET",
+    "path": "/api/connection"
+  },
+  {
+    "method": "GET",
+    "path": "/api/dashboard/activity"
+  },
+  {
+    "method": "GET",
+    "path": "/api/dashboard/alerts"
+  },
+  {
+    "method": "GET",
+    "path": "/api/dashboard/flow-trend"
+  },
+  {
+    "method": "GET",
+    "path": "/api/dashboard/locations"
+  },
+  {
+    "method": "GET",
+    "path": "/api/dashboard/orders"
+  },
+  {
+    "method": "GET",
+    "path": "/api/dashboard/overview"
+  },
+  {
+    "method": "GET",
+    "path": "/api/dashboard/stock"
+  },
+  {
+    "method": "GET",
+    "path": "/api/dashboard/urgent"
+  },
+  {
+    "method": "GET",
+    "path": "/api/dashboard/workload"
+  },
+  {
+    "method": "GET",
+    "path": "/api/dyn/:module/:type"
+  },
+  {
+    "method": "GET",
+    "path": "/api/dyn/:module/:type/:id"
+  },
+  {
+    "method": "GET",
+    "path": "/api/health"
+  },
+  {
+    "method": "GET",
+    "path": "/api/holds"
+  },
+  {
+    "method": "GET",
+    "path": "/api/integrations/secrets"
+  },
+  {
+    "method": "GET",
+    "path": "/api/inventory"
+  },
+  {
+    "method": "GET",
+    "path": "/api/inventory/buckets"
+  },
+  {
+    "method": "GET",
+    "path": "/api/inventory/expiry"
+  },
+  {
+    "method": "GET",
+    "path": "/api/inventory/ledger"
+  },
+  {
+    "method": "GET",
+    "path": "/api/inventory/slices"
+  },
+  {
+    "method": "GET",
+    "path": "/api/locations"
+  },
+  {
+    "method": "GET",
+    "path": "/api/lpns"
+  },
+  {
+    "method": "GET",
+    "path": "/api/lpns/:code/stock"
+  },
+  {
+    "method": "GET",
+    "path": "/api/memory"
+  },
+  {
+    "method": "GET",
+    "path": "/api/memory/history"
+  },
+  {
+    "method": "GET",
+    "path": "/api/migration/export"
+  },
+  {
+    "method": "GET",
+    "path": "/api/numbering"
+  },
+  {
+    "method": "GET",
+    "path": "/api/order-conflicts"
+  },
+  {
+    "method": "GET",
+    "path": "/api/orders"
+  },
+  {
+    "method": "GET",
+    "path": "/api/orders/:orderNo"
+  },
+  {
+    "method": "GET",
+    "path": "/api/orders/:orderNo/returnable"
+  },
+  {
+    "method": "GET",
+    "path": "/api/packaging/cartons"
+  },
+  {
+    "method": "GET",
+    "path": "/api/partners"
+  },
+  {
+    "method": "GET",
+    "path": "/api/pickings"
+  },
+  {
+    "method": "GET",
+    "path": "/api/pickings/:no"
+  },
+  {
+    "method": "GET",
+    "path": "/api/products"
+  },
+  {
+    "method": "GET",
+    "path": "/api/products/:productCode"
+  },
+  {
+    "method": "GET",
+    "path": "/api/profile/catalog"
+  },
+  {
+    "method": "GET",
+    "path": "/api/profile/snapshot"
+  },
+  {
+    "method": "GET",
+    "path": "/api/proposals"
+  },
+  {
+    "method": "GET",
+    "path": "/api/proposals/:id"
+  },
+  {
+    "method": "GET",
+    "path": "/api/replenishment"
+  },
+  {
+    "method": "GET",
+    "path": "/api/reports"
+  },
+  {
+    "method": "GET",
+    "path": "/api/reports/catalog"
+  },
+  {
+    "method": "GET",
+    "path": "/api/scraps"
+  },
+  {
+    "method": "GET",
+    "path": "/api/scraps/:no"
+  },
+  {
+    "method": "GET",
+    "path": "/api/serials"
+  },
+  {
+    "method": "GET",
+    "path": "/api/serials/:serialNo"
+  },
+  {
+    "method": "GET",
+    "path": "/api/shipments"
+  },
+  {
+    "method": "GET",
+    "path": "/api/skus"
+  },
+  {
+    "method": "GET",
+    "path": "/api/stocktakes"
+  },
+  {
+    "method": "GET",
+    "path": "/api/stocktakes/:no"
+  },
+  {
+    "method": "GET",
+    "path": "/api/sync/events/:actor"
+  },
+  {
+    "method": "GET",
+    "path": "/api/sync/hello"
+  },
+  {
+    "method": "GET",
+    "path": "/api/sync/lan-address"
+  },
+  {
+    "method": "GET",
+    "path": "/api/sync/peers"
+  },
+  {
+    "method": "GET",
+    "path": "/api/transfers"
+  },
+  {
+    "method": "GET",
+    "path": "/api/transfers/:no"
+  },
+  {
+    "method": "GET",
+    "path": "/api/ui/pages"
+  },
+  {
+    "method": "GET",
+    "path": "/api/warehouses"
+  },
+  {
+    "method": "GET",
+    "path": "/api/warehouses/:warehouseCode/stock"
+  },
+  {
+    "method": "GET",
+    "path": "/api/waves"
+  },
+  {
+    "method": "GET",
+    "path": "/api/waves/:no"
+  },
+  {
+    "method": "GET",
+    "path": "/api/zones"
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/ai-config/profiles/:id"
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/auth/roles/:id"
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/auth/users/:id"
+  },
+  {
+    "method": "PATCH",
+    "path": "/api/dyn/:module/:type/:id"
+  },
+  {
+    "method": "POST",
+    "path": "/api/agents/propose"
+  },
+  {
+    "method": "POST",
+    "path": "/api/ai-config/profiles"
+  },
+  {
+    "method": "POST",
+    "path": "/api/ai-config/profiles/:id/activate"
+  },
+  {
+    "method": "POST",
+    "path": "/api/ai-config/test"
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/bootstrap"
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/login"
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/logout"
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/password"
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/roles"
+  },
+  {
+    "method": "POST",
+    "path": "/api/auth/users"
+  },
+  {
+    "method": "POST",
+    "path": "/api/backups"
+  },
+  {
+    "method": "POST",
+    "path": "/api/backups/:name/restore"
+  },
+  {
+    "method": "POST",
+    "path": "/api/carriers"
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat/sessions/:id/answer"
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat/sessions/:id/message"
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat/sessions/:id/resume"
+  },
+  {
+    "method": "POST",
+    "path": "/api/chat/threads/clear"
+  },
+  {
+    "method": "POST",
+    "path": "/api/dyn/:module/:type"
+  },
+  {
+    "method": "POST",
+    "path": "/api/gs1/bind"
+  },
+  {
+    "method": "POST",
+    "path": "/api/gs1/parse"
+  },
+  {
+    "method": "POST",
+    "path": "/api/holds"
+  },
+  {
+    "method": "POST",
+    "path": "/api/holds/:id/release"
+  },
+  {
+    "method": "POST",
+    "path": "/api/integrations/:connectorId/:routeId"
+  },
+  {
+    "method": "POST",
+    "path": "/api/integrations/check"
+  },
+  {
+    "method": "POST",
+    "path": "/api/inventory/adjust"
+  },
+  {
+    "method": "POST",
+    "path": "/api/inventory/move"
+  },
+  {
+    "method": "POST",
+    "path": "/api/locations"
+  },
+  {
+    "method": "POST",
+    "path": "/api/lpns"
+  },
+  {
+    "method": "POST",
+    "path": "/api/lpns/:code/move"
+  },
+  {
+    "method": "POST",
+    "path": "/api/lpns/:code/pack"
+  },
+  {
+    "method": "POST",
+    "path": "/api/lpns/:code/unpack"
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory"
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory/consolidate"
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory/remove"
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory/rewrite"
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory/settings/propose"
+  },
+  {
+    "method": "POST",
+    "path": "/api/migration/import"
+  },
+  {
+    "method": "POST",
+    "path": "/api/order-conflicts/:eventId/accept"
+  },
+  {
+    "method": "POST",
+    "path": "/api/order-conflicts/:eventId/dismiss"
+  },
+  {
+    "method": "POST",
+    "path": "/api/orders"
+  },
+  {
+    "method": "POST",
+    "path": "/api/orders/:orderNo/putaway"
+  },
+  {
+    "method": "POST",
+    "path": "/api/orders/:orderNo/revise"
+  },
+  {
+    "method": "POST",
+    "path": "/api/orders/:orderNo/transition"
+  },
+  {
+    "method": "POST",
+    "path": "/api/packaging/cartons"
+  },
+  {
+    "method": "POST",
+    "path": "/api/packaging/convert"
+  },
+  {
+    "method": "POST",
+    "path": "/api/packaging/set"
+  },
+  {
+    "method": "POST",
+    "path": "/api/packaging/suggest"
+  },
+  {
+    "method": "POST",
+    "path": "/api/partners"
+  },
+  {
+    "method": "POST",
+    "path": "/api/pickings"
+  },
+  {
+    "method": "POST",
+    "path": "/api/pickings/:no/cancel"
+  },
+  {
+    "method": "POST",
+    "path": "/api/pickings/:no/close"
+  },
+  {
+    "method": "POST",
+    "path": "/api/pickings/:no/pick"
+  },
+  {
+    "method": "POST",
+    "path": "/api/products"
+  },
+  {
+    "method": "POST",
+    "path": "/api/products/:productCode/archive"
+  },
+  {
+    "method": "POST",
+    "path": "/api/products/:productCode/unarchive"
+  },
+  {
+    "method": "POST",
+    "path": "/api/profile/propose"
+  },
+  {
+    "method": "POST",
+    "path": "/api/proposals/:id/confirm"
+  },
+  {
+    "method": "POST",
+    "path": "/api/proposals/:id/reject"
+  },
+  {
+    "method": "POST",
+    "path": "/api/releases/check"
+  },
+  {
+    "method": "POST",
+    "path": "/api/releases/run"
+  },
+  {
+    "method": "POST",
+    "path": "/api/replenishment"
+  },
+  {
+    "method": "POST",
+    "path": "/api/reports"
+  },
+  {
+    "method": "POST",
+    "path": "/api/reports/preview"
+  },
+  {
+    "method": "POST",
+    "path": "/api/reports/run"
+  },
+  {
+    "method": "POST",
+    "path": "/api/scraps"
+  },
+  {
+    "method": "POST",
+    "path": "/api/scraps/:no/cancel"
+  },
+  {
+    "method": "POST",
+    "path": "/api/scraps/:no/confirm"
+  },
+  {
+    "method": "POST",
+    "path": "/api/shipments/assign"
+  },
+  {
+    "method": "POST",
+    "path": "/api/shipments/ship"
+  },
+  {
+    "method": "POST",
+    "path": "/api/shipments/track"
+  },
+  {
+    "method": "POST",
+    "path": "/api/skus"
+  },
+  {
+    "method": "POST",
+    "path": "/api/skus/:skuCode/archive"
+  },
+  {
+    "method": "POST",
+    "path": "/api/skus/:skuCode/unarchive"
+  },
+  {
+    "method": "POST",
+    "path": "/api/stocktakes"
+  },
+  {
+    "method": "POST",
+    "path": "/api/stocktakes/:no/cancel"
+  },
+  {
+    "method": "POST",
+    "path": "/api/stocktakes/:no/close"
+  },
+  {
+    "method": "POST",
+    "path": "/api/stocktakes/:no/count"
+  },
+  {
+    "method": "POST",
+    "path": "/api/sync/peers"
+  },
+  {
+    "method": "POST",
+    "path": "/api/sync/run"
+  },
+  {
+    "method": "POST",
+    "path": "/api/tools/:toolId/confirm"
+  },
+  {
+    "method": "POST",
+    "path": "/api/tools/:toolId/invoke"
+  },
+  {
+    "method": "POST",
+    "path": "/api/transfers"
+  },
+  {
+    "method": "POST",
+    "path": "/api/transfers/:no/cancel"
+  },
+  {
+    "method": "POST",
+    "path": "/api/transfers/:no/receive"
+  },
+  {
+    "method": "POST",
+    "path": "/api/transfers/:no/ship"
+  },
+  {
+    "method": "POST",
+    "path": "/api/warehouses"
+  },
+  {
+    "method": "POST",
+    "path": "/api/waves"
+  },
+  {
+    "method": "POST",
+    "path": "/api/waves/:no/cancel"
+  },
+  {
+    "method": "POST",
+    "path": "/api/waves/:no/pick"
+  },
+  {
+    "method": "POST",
+    "path": "/api/zones"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/ai-config"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/carriers/:carrierCode"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/chat/threads/:id"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/connection"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/integrations/secrets"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/locations/:locationCode"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/partners/:partnerCode"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/products/:productCode"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/skus/:skuCode"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/warehouses/:warehouseCode"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/zones/:zoneCode"
+  }
+]

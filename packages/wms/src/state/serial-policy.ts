@@ -135,18 +135,47 @@ interface BucketSerial {
   locationId: string;
   batchNo: string;
   exceptOrderId?: string;
+  exceptTransferId?: string;
+  exceptScrapId?: string;
   allowPacked?: boolean;
   requireLpnId?: string;
 }
 
-function claimedSerials(ws: WmsWorkspace, exceptOrderId?: string): Set<string> {
+interface ClaimExcept {
+  orderId?: string;
+  transferId?: string;
+  scrapId?: string;
+}
+
+function claimExcept(opts: BucketSerial): ClaimExcept {
+  return { orderId: opts.exceptOrderId, transferId: opts.exceptTransferId, scrapId: opts.exceptScrapId };
+}
+
+function claimedSerials(ws: WmsWorkspace, except?: ClaimExcept): Set<string> {
   const claimed = new Set<string>();
   for (const order of ws.orders.list()) {
-    if (order.id === exceptOrderId) continue;
+    if (order.id === except?.orderId) continue;
     const openIn = order.direction === 'in' && (order.state === 'created' || order.state === 'announced');
-    const openOut = order.direction === 'out' && (order.state === 'created' || order.state === 'picking');
+    const openOut =
+      order.direction === 'out' &&
+      (order.state === 'created' ||
+        order.state === 'pending_release' ||
+        order.state === 'released' ||
+        order.state === 'picking');
     if (!openIn && !openOut) continue;
     for (const line of ws.orders.lines(order.id)) {
+      for (const serialNo of line.serials ?? []) claimed.add(serialNo);
+    }
+  }
+  for (const transfer of ws.transfers.list()) {
+    if (transfer.state !== 'created' || transfer.id === except?.transferId) continue;
+    for (const line of ws.transfers.lines(transfer.id)) {
+      for (const serialNo of line.serials ?? []) claimed.add(serialNo);
+    }
+  }
+  for (const scrap of ws.scraps.list()) {
+    if (scrap.state !== 'created' || scrap.id === except?.scrapId) continue;
+    for (const line of ws.scraps.lines(scrap.id)) {
       for (const serialNo of line.serials ?? []) claimed.add(serialNo);
     }
   }
@@ -169,7 +198,7 @@ function remember(seen: Set<string>, serialNo: string): void {
 export function planReceive(ws: WmsWorkspace, opts: BucketSerial): SerialPlan {
   const existing = ws.serials.byNo(opts.serialNo);
   if (existing?.status === 'in') throw new SerialAlreadyInStockError(opts.serialNo);
-  if (claimedSerials(ws, opts.exceptOrderId).has(opts.serialNo)) throw claimError(opts.serialNo);
+  if (claimedSerials(ws, claimExcept(opts)).has(opts.serialNo)) throw claimError(opts.serialNo);
   return {
     kind: 'receive',
     serialId: existing?.id ?? randomUUID(),
@@ -195,7 +224,7 @@ export function planIssue(ws: WmsWorkspace, opts: BucketSerial): SerialPlan {
     throw new SerialStockError(`序列号不在这个托盘上: ${opts.serialNo}`);
   }
   if (lpnEnabled(ws) && existing.lpnId && !opts.allowPacked) throw onPalletError(opts.serialNo);
-  if (claimedSerials(ws, opts.exceptOrderId).has(opts.serialNo)) throw claimError(opts.serialNo);
+  if (claimedSerials(ws, claimExcept(opts)).has(opts.serialNo)) throw claimError(opts.serialNo);
   return { kind: 'issue', serialId: existing.id, serialNo: existing.serialNo };
 }
 
@@ -222,7 +251,7 @@ export function planMove(
     throw new SerialStockError(`序列号不在这个托盘上: ${opts.serialNo}`);
   }
   if (lpnEnabled(ws) && existing.lpnId && !opts.allowPacked) throw onPalletError(opts.serialNo);
-  if (claimedSerials(ws, opts.exceptOrderId).has(opts.serialNo)) throw claimError(opts.serialNo);
+  if (claimedSerials(ws, claimExcept(opts)).has(opts.serialNo)) throw claimError(opts.serialNo);
   return {
     kind: 'move',
     serialId: existing.id,
@@ -325,12 +354,92 @@ export function prepareOrderLineSerials(
         ) {
           throw new SerialNotFoundError(serialNo);
         }
-        if (lpnEnabled(ws) && existing.lpnId) throw onPalletError(serialNo);
+        // 在托盘上的序列号可以先写进出库单。散件出库仍会拒绝，按托拣或整托发货才放行。
         if (outboundClaims?.has(serialNo)) throw claimError(serialNo);
       }
     }
     line.serials = serials;
   }
+}
+
+/**
+ * 调拨、报损建单时整理一行序列号。
+ * 模块关着带了 serials 就拒绝；没按序列号管理的 SKU 也不能带。
+ * 按序列号管理时必须给齐，并且此刻就在源库位、没被占用、不在托盘上。这里只校验，先不移动。
+ */
+export function takeLineSerials(
+  ws: WmsWorkspace,
+  sku: { id: string; skuCode: string; serialTracked: boolean },
+  quantity: number,
+  raw: unknown,
+  hasSerials: boolean,
+  bucket: { locationId: string; batchNo: string },
+  seen: Set<string>,
+): string[] | undefined {
+  if (!serialEnabled(ws)) {
+    if (hasSerials) throw new SerialDisabledError();
+    return undefined;
+  }
+  if (!sku.serialTracked) {
+    if (hasSerials) throw new SerialNotTrackedError(sku.skuCode);
+    return undefined;
+  }
+  if (!hasSerials) throw new SerialRequiredError(sku.skuCode);
+  const serials = requireSerialList(sku.skuCode, quantity, raw);
+  for (const serialNo of serials) {
+    remember(seen, serialNo);
+    planIssue(ws, {
+      serialNo,
+      skuId: sku.id,
+      locationId: bucket.locationId,
+      batchNo: bucket.batchNo,
+    });
+  }
+  return serials;
+}
+
+/**
+ * 调拨发货/收货、报损确认时，按行上已记下的序列号生成计划。
+ * 模块关着则只动数量。发货和确认要排除本单自己的占用。
+ */
+export function planDocumentSerials(
+  ws: WmsWorkspace,
+  kind: 'issue' | 'receive',
+  lines: readonly {
+    skuId: string;
+    locationId: string;
+    batchNo: string;
+    quantity: number;
+    serials?: readonly string[];
+  }[],
+  except?: { transferId?: string; scrapId?: string },
+): SerialPlan[] {
+  if (!serialEnabled(ws)) return [];
+  const plans: SerialPlan[] = [];
+  const seen = new Set<string>();
+  for (const line of lines) {
+    const sku = ws.skus.byId(line.skuId);
+    if (!sku) continue;
+    if (!sku.serialTracked) {
+      if (line.serials?.length) throw new SerialNotTrackedError(sku.skuCode);
+      continue;
+    }
+    if (!line.serials?.length) throw new SerialRequiredError(sku.skuCode);
+    const serials = requireSerialList(sku.skuCode, line.quantity, line.serials);
+    for (const serialNo of serials) {
+      remember(seen, serialNo);
+      const bucket = {
+        serialNo,
+        skuId: line.skuId,
+        locationId: line.locationId,
+        batchNo: line.batchNo,
+        exceptTransferId: except?.transferId,
+        exceptScrapId: except?.scrapId,
+      };
+      plans.push(kind === 'issue' ? planIssue(ws, bucket) : planReceive(ws, bucket));
+    }
+  }
+  return plans;
 }
 
 export function planOrderSerials(
@@ -344,6 +453,7 @@ export function planOrderSerials(
     serials?: readonly string[];
   }[],
   posted: readonly { skuId: string; locationId: string; batchNo: string; move: number }[],
+  palletLpnIds?: ReadonlySet<string>,
 ): SerialPlan[] {
   if (!serialEnabled(ws)) return [];
   const plans: SerialPlan[] = [];
@@ -363,12 +473,16 @@ export function planOrderSerials(
     const serials = requireSerialList(sku.skuCode, move, line.serials);
     for (const serialNo of serials) {
       remember(seen, serialNo);
+      const existing = post === 'decrease' ? ws.serials.byNo(serialNo) : undefined;
+      const onConsumedPallet = Boolean(existing?.lpnId && palletLpnIds?.has(existing.lpnId));
       const bucket = {
         serialNo,
         skuId: line.skuId,
         locationId: line.locationId,
         batchNo: line.batchNo,
         exceptOrderId: orderId,
+        allowPacked: onConsumedPallet,
+        ...(onConsumedPallet && existing?.lpnId ? { requireLpnId: existing.lpnId } : {}),
       };
       plans.push(post === 'increase' ? planReceive(ws, bucket) : planIssue(ws, bucket));
     }
@@ -422,6 +536,7 @@ export function planPutawaySerials(
 export function planPickingSerials(
   ws: WmsWorkspace,
   lines: readonly {
+    id: string;
     orderId: string;
     orderLineId: string;
     skuId: string;
@@ -431,6 +546,7 @@ export function planPickingSerials(
     pickedBatchNo: string | null;
     suggestedBatchNo: string;
   }[],
+  palletsByLine?: ReadonlyMap<string, ReadonlySet<string>>,
 ): SerialPlan[] {
   if (!serialEnabled(ws)) return [];
   const plans: SerialPlan[] = [];
@@ -448,8 +564,11 @@ export function planPickingSerials(
     }
     if (!orderLine.serials?.length) throw new SerialRequiredError(sku.skuCode);
     const serials = requireSerialList(sku.skuCode, line.pickedQty, orderLine.serials);
+    const allowedLpns = palletsByLine?.get(line.id);
     for (const serialNo of serials) {
       remember(seen, serialNo);
+      const existing = ws.serials.byNo(serialNo);
+      const onConsumedPallet = Boolean(existing?.lpnId && allowedLpns?.has(existing.lpnId));
       plans.push(
         planIssue(ws, {
           serialNo,
@@ -457,6 +576,8 @@ export function planPickingSerials(
           locationId,
           batchNo,
           exceptOrderId: line.orderId,
+          allowPacked: onConsumedPallet,
+          ...(onConsumedPallet && existing?.lpnId ? { requireLpnId: existing.lpnId } : {}),
         }),
       );
     }

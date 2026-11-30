@@ -127,6 +127,50 @@ describe('GET/PUT /api/connection', () => {
     expect(await res.json()).toMatchObject({ code: 'PLATFORM_UNREACHABLE' });
   });
 
+  it('聊天流的第一段在上游结束前就交出来', async () => {
+    const encoder = new TextEncoder();
+    let close = (): void => {};
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"type":"text-delta","text":"甲"}\n\n'));
+        close = () => controller.close();
+      },
+    });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(stream, {
+      status: 200,
+      headers: {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache',
+      },
+    })));
+    const { app } = setup();
+    await app.request('/api/connection', {
+      method: 'PUT',
+      headers: json,
+      body: JSON.stringify({ mode: 'platform', platformBaseUrl: 'http://49.235.83.195/onewms' }),
+    });
+    const res = await app.request('/api/chat/sessions/s1/message', {
+      method: 'POST',
+      headers: { ...json, authorization: 'Bearer tok' },
+      body: JSON.stringify({ message: '你好' }),
+    });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('content-type')).toContain('text/event-stream');
+    expect(res.headers.get('cache-control')).toBe('no-cache');
+    const reader = res.body?.getReader();
+    if (!reader) throw new Error('没有响应体');
+    const first = await Promise.race([
+      reader.read().then((chunk) => ({ kind: 'chunk' as const, chunk })),
+      new Promise<{ kind: 'timeout' }>((resolve) => setTimeout(() => resolve({ kind: 'timeout' }), 500)),
+    ]);
+    expect(first.kind).toBe('chunk');
+    if (first.kind === 'chunk') {
+      expect(new TextDecoder().decode(first.chunk.value)).toContain('text-delta');
+    }
+    close();
+    await reader.cancel();
+  });
+
   it('坏地址不切换', async () => {
     const { app } = setup();
     const res = await app.request('/api/connection', {

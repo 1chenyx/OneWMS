@@ -20,6 +20,7 @@ import { codeOfLocation, QTY_EPS, quantizeQty, resolveBatch, resolveLocation } f
 import { assertZoneUse } from '../state/zone-use.js';
 import { assertLooseEnough } from '../state/lpn-policy.js';
 import { appendSerialPlans, planPutawaySerials } from '../state/serial-policy.js';
+import { assertLocationsNotCounting } from '../state/stocktake-lock.js';
 import {
   assertTransition,
   WORKFLOW_BY_DIRECTION,
@@ -261,6 +262,12 @@ export function createPutawayTools(resolveWorkspace: WorkspaceResolver): ToolDef
           }
           warnings.push(`库位 ${plan.code} 容量 ${capacity}，现在 ${onHand}，再放 ${plan.qty} 放不下`);
         }
+      }
+      if (moves.length > 0) {
+        assertLocationsNotCounting(
+          ws,
+          moves.flatMap((move) => [move.fromLocationId, move.toLocationId]),
+        );
       }
       const serialPlans = planPutawaySerials(
         ws,

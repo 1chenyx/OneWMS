@@ -21,6 +21,8 @@ import {
   PickingStillOpenError,
   PutawayRequiredError,
   QcRequiredError,
+  ReleaseRequiredError,
+  ReleaseRunRequiredError,
   WaveBatchPickError,
   WaveBatchRequiredError,
   WaveRequiredError,
@@ -34,6 +36,7 @@ import {
 import { expandAllocatedLines } from '../state/batch-allocation.js';
 import { resolveTransitionEffect } from '../state/inventory-effect.js';
 import { assertOnHand, assertOutboundBuckets } from '../state/outbound-guards.js';
+import { assertPalletSerials, type PalletPiece } from '../state/pallet-pick.js';
 import { assertZoneUse, orderZoneUse } from '../state/zone-use.js';
 import { resolvePostingMoves, type PostingRequest } from '../state/partial-qty.js';
 import { assertReturnLines, postedBucketsForReturn } from '../state/return-qty.js';
@@ -47,7 +50,9 @@ import {
   resolveBatch,
   resolveLocation,
 } from '../state/inventory-policy.js';
+import { readQcVerdict } from '../state/qc-result.js';
 import { orderEditPolicy } from '../state/order-edit-policy.js';
+import { assertLocationsNotCounting } from '../state/stocktake-lock.js';
 import {
   assertTransition,
   WORKFLOW_BY_DIRECTION,
@@ -75,6 +80,22 @@ function moduleOn(snapshot: { modules: Record<string, { enabled?: boolean } | un
 }
 
 /**
+ * 释放开着时，已创建和待释放不能绕过闸门。
+ * 放在边是否存在之前：没有那条边时也告诉用户要先释放，而不是只说转移不合法。
+ */
+function assertReleaseGate(
+  snapshot: { modules: Record<string, { enabled?: boolean } | undefined> },
+  order: { direction: string; state: string; orderNo: string },
+  to: string,
+): void {
+  if (to === 'canceled') return;
+  if (order.direction !== 'out' || !moduleOn(snapshot, 'module.release')) return;
+  if (order.state === 'created' && to !== 'pending_release') throw new ReleaseRequiredError(order.orderNo);
+  if (order.state === 'pending_release' && to !== 'released') throw new ReleaseRequiredError(order.orderNo);
+  if (to === 'released') throw new ReleaseRunRequiredError(order.orderNo);
+}
+
+/**
  * 质检、波次、拣货、复核、打包、装车开着时不能跳过。
  * 拣货关单自己写出库事件，不经过这里。
  */
@@ -84,7 +105,15 @@ function assertStageRequired(
   to: string,
 ): void {
   if (to === 'canceled') return;
-  if (order.direction === 'in' && moduleOn(snapshot, 'module.qc') && order.state === 'received' && to !== 'inspected') {
+  // 已释放和已创建面对的是同一段后续流程。
+  const gate = order.state === 'released' ? 'created' : order.state;
+  if (
+    order.direction === 'in' &&
+    moduleOn(snapshot, 'module.qc') &&
+    order.state === 'received' &&
+    to !== 'inspected' &&
+    to !== 'qc_failed'
+  ) {
     throw new QcRequiredError(order.orderNo);
   }
   if (
@@ -95,7 +124,7 @@ function assertStageRequired(
   ) {
     throw new PutawayRequiredError(order.orderNo);
   }
-  if (order.direction === 'out' && moduleOn(snapshot, 'module.wave') && order.state === 'created' && to !== 'waved') {
+  if (order.direction === 'out' && moduleOn(snapshot, 'module.wave') && gate === 'created' && to !== 'waved') {
     throw new WaveRequiredError(order.orderNo);
   }
   const pastPick =
@@ -116,7 +145,7 @@ function assertStageRequired(
       : moduleOn(snapshot, 'module.wave')
         ? 'waved'
         : 'created';
-  if (order.direction === 'out' && reviewFrom && order.state === reviewFrom && to !== 'reviewed') {
+  if (order.direction === 'out' && reviewFrom && gate === reviewFrom && to !== 'reviewed') {
     throw new ReviewRequiredError(order.orderNo);
   }
   const packFrom = !moduleOn(snapshot, 'module.pack')
@@ -128,7 +157,7 @@ function assertStageRequired(
         : moduleOn(snapshot, 'module.wave')
           ? 'waved'
           : 'created';
-  if (order.direction === 'out' && packFrom && order.state === packFrom && to !== 'packed') {
+  if (order.direction === 'out' && packFrom && gate === packFrom && to !== 'packed') {
     throw new PackRequiredError(order.orderNo);
   }
   const loadFrom = !moduleOn(snapshot, 'module.load')
@@ -142,9 +171,18 @@ function assertStageRequired(
           : moduleOn(snapshot, 'module.wave')
             ? 'waved'
             : 'created';
-  if (order.direction === 'out' && loadFrom && order.state === loadFrom && to !== 'loaded') {
+  if (order.direction === 'out' && loadFrom && gate === loadFrom && to !== 'loaded') {
     throw new LoadRequiredError(order.orderNo);
   }
+}
+
+function readOutboundPriority(direction: string, raw: unknown, releaseOn: boolean): number | undefined {
+  if (direction !== 'out') return undefined;
+  if (raw === undefined || raw === null) return releaseOn ? 5 : undefined;
+  if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 1 || raw > 9) {
+    throw new Error('TOOL_REJECTED: 优先级要是 1 到 9 的整数，数字越小越先放');
+  }
+  return raw;
 }
 
 /**
@@ -158,6 +196,8 @@ export function applyOrderTransition(
     orderNo: string;
     to: string;
     lines?: { skuCode: string; locationCode?: string; batchNo?: string; quantity: number }[];
+    qcResult?: unknown;
+    qcNote?: unknown;
   },
 ): OrderTransitionResult {
   ws.sync();
@@ -169,6 +209,7 @@ export function applyOrderTransition(
   const activeTransitions = workflow.transitions.filter((t) =>
     evalWhenCondition(t.when, snapshot.modules),
   );
+  assertReleaseGate(snapshot, order, params.to);
   assertTransition(activeTransitions, order.direction, order.state, params.to);
   const edge = activeTransitions.find((t) => t.from === order.state && t.to === params.to);
   const settings = readWmsSettings(ws);
@@ -182,6 +223,7 @@ export function applyOrderTransition(
     resolved = { checkAvailability: false };
   }
   assertStageRequired(snapshot, order, params.to);
+  const verdict = readQcVerdict(params.to, params.qcResult, params.qcNote);
   if (order.direction === 'out' && params.to === 'waved' && moduleOn(snapshot, 'module.wave')) {
     throw new WaveBatchRequiredError(order.orderNo);
   }
@@ -207,6 +249,12 @@ export function applyOrderTransition(
       })
     : [];
   const moving = posted.filter((line) => line.move > 0);
+  if (resolved.post && moving.length > 0) {
+    assertLocationsNotCounting(
+      ws,
+      moving.map((line) => line.locationId),
+    );
+  }
   if (resolved.post === 'increase') {
     for (const line of lines) {
       const hit = moving.find(
@@ -237,6 +285,7 @@ export function applyOrderTransition(
       assertZoneUse(ws, line.locationId, orderZoneUse('out', Boolean(order.returnOfOrderId)));
     }
   }
+  let palletTakes: PalletPiece[] = [];
   if (resolved.checkAvailability) {
     const guardLines = resolved.post
       ? moving.map((line) => ({
@@ -249,8 +298,11 @@ export function applyOrderTransition(
     // 出库履约（预检或扣减）走完整守卫；入库冲销只验余量和冻结。只预检时按订单数量。
     if (guardLines.length > 0) {
       // 出库把本单排除在占用之外，发货才不会被自己的拣货占用拦住。
-      if (order.direction === 'out') assertOutboundBuckets(ws, guardLines, [order.id]);
-      else assertOnHand(ws, guardLines, { expiry: false, hold: true });
+      // 整托可以承诺。只有这次真正扣库存时才把托清掉。
+      if (order.direction === 'out') {
+        const takes = assertOutboundBuckets(ws, guardLines, [order.id], { wholePallets: true });
+        if (resolved.post === 'decrease') palletTakes = takes;
+      } else assertOnHand(ws, guardLines, { expiry: false, hold: true });
     }
   }
   // 发货或取消释放已有占用；只预检的出库转移才新占。两者不会同时发生。
@@ -260,7 +312,24 @@ export function applyOrderTransition(
     !leavingCommitment && order.direction === 'out' && resolved.checkAvailability && !resolved.post
       ? planReservations(ws, order, lines)
       : [];
-  const serialPlans = resolved.post ? planOrderSerials(ws, order.id, resolved.post, lines, posted) : [];
+  const serialPlans = resolved.post
+    ? planOrderSerials(
+        ws,
+        order.id,
+        resolved.post,
+        lines,
+        posted,
+        new Set(palletTakes.map((take) => take.lpnId)),
+      )
+    : [];
+  if (palletTakes.length > 0) {
+    for (const take of palletTakes) {
+      const sku = ws.skus.byId(take.skuId);
+      if (!sku) continue;
+      const serials = lines.filter((row) => row.skuId === take.skuId).flatMap((row) => row.serials ?? []);
+      assertPalletSerials(ws, sku, [take], serials);
+    }
+  }
 
   const fulfillments = posted
     .filter((line) => line.nextPosted !== undefined)
@@ -278,6 +347,7 @@ export function applyOrderTransition(
       direction: order.direction,
       from: order.state,
       to: params.to,
+      ...(verdict ? { qcResult: verdict.qcResult, ...(verdict.qcNote ? { qcNote: verdict.qcNote } : {}) } : {}),
       ...(fulfillments.length > 0 ? { fulfillments } : {}),
     });
     if (resolved.post) {
@@ -303,6 +373,15 @@ export function applyOrderTransition(
         adjustedLines!.push({ skuCode, locationCode, batchNo: line.batchNo, delta });
       }
       appendSerialPlans(ctx, serialPlans);
+      for (const take of palletTakes) {
+        ctx.appendEvent(WMS_EVENT_TYPES.lpnPacked, {
+          lpnId: take.lpnId,
+          lineId: take.lineId,
+          skuId: take.skuId,
+          batchNo: take.batchNo,
+          quantity: 0,
+        });
+      }
     }
     for (const release of releases) {
       ctx.appendEvent(WMS_EVENT_TYPES.inventoryReservationReleased, release);
@@ -378,11 +457,13 @@ export function createOrderTools(resolveWorkspace: WorkspaceResolver): ToolDefin
     asn?: boolean;
     /** 预计到货日 YYYY-MM-DD，仅预报单 */
     expectedAt?: string;
+    /** 释放优先级 1-9。只对出库单有意义，缺省 5。数字越小越先放 */
+    priority?: number;
   }> = {
     id: 'wms.order.create',
     label: '创建出入库单',
     description:
-      '创建一张入库单或出库单。direction 取 in（入库）/ out（出库）；lines 是商品明细（SKU 编码 + 数量 + 可选库位编码 + 可选批次编码，数量必须是正数，支持 3 位小数——散装/称重场景，如 0.5 表示半斤）。数量按 SKU 的基本单位计；SKU 定义了包装单位（wms.sku.create 的 packages，如 1 箱 = 24 瓶）时行上可传 unit 选包装单位录入（quantity 填 2 箱就是 2），系统自动换算成基本单位入账，库存恒按基本单位记。行上的 locationCode 指定收货上架/发货扣减的库位（缺省为默认库位 DEFAULT）。库位划进了库区时，收货、客退、拣货发货、退供要符合该库区的分类；未分区和 DEFAULT 不限制，工作区关掉的分类也不再限制；batchNo 指定批次（缺省为虚拟批次 DEFAULT）：入库行声明批次并可带 batchExpiryDate 效期（YYYY-MM-DD，同批次后继必须一致）。出库行写了批次就只扣该批次；没写批次的行按仓库统一的分配策略扣。出库在建单时就按落定后的每一桶校验余量、别人的拣货占用、冻结和过期拦截，不够就拒绝且不产生单据；改明细同样校验。入库建单不查库存。可选 partnerCode 关联往来单位（入库单选供应商，出库单选客户，种类不匹配会被拒绝）。批次怎么扣不在单据上指定，是 core.wms 设置 defaultAllocation（strict=严格桶不分配，没写批次只扣 DEFAULT / fifo=先进先出 / fefo=先到期先出，缺省 strict）。fifo 或 fefo 时，没写批次的行在该行库位内拆成具体批次，一行可拆多批；写了批次的行不参与拆分。要改规则用 profile.propose 改 /modules/core.wms/settings/defaultAllocation，确认后生效，不要传 allocation。退货单不按分配策略拆行。同单同 SKU 可分不同库位/批次多行，但同 SKU 同库位同批次不可重复。orderNo 不传或空着则按编号规则生成（普通入库、出库、预报、客退、退供各用各的模板），传了就用传入的。module.return 启用时可传 returnOf 原单号：入库单退已发货的出库单（客退，收货时加库存），出库单退已收货的入库单（退供，发货时扣库存）。数量按 SKU 和批次不能超过原单已入账再减去未取消的退货，批次必须是原单上的批次，不按分配策略拆行。不传 returnOf 就是普通出入库。停用后退货参数会被拒绝，已开出的退货单仍可继续流转。module.asn 启用时可传 asn=true 把入库单开成到货预报（状态已预报，可选 expectedAt 预计到货日 YYYY-MM-DD）：收货前不加库存，收到货再转入 received 才加库存，取消预报不动库存。不传 asn 就是直接入库。停用后预报参数会被拒绝，已经预报的单仍可收货或取消。预报不能同时是退货，也不能开出库单。写了批次或库位之后能不能换，也是仓库设置 specifiedBatchConstraint、specifiedLocationConstraint（prefer=可以换，lock=不能换），不要在单据上传这两个参数。没填的批次和库位不受这两项限制。退货单的批次始终锁定，序列号商品的库位和批次始终锁定。module.price 启用时行上可传 unitPrice（按基本单位）。不传时入库用商品成本价、出库用售价，退货沿用原单的单价；传 null 表示这行不标价。停用后单价参数会被拒绝，已记下的单价仍留在单据上。',
+      '创建一张入库单或出库单。direction 取 in（入库）/ out（出库）；lines 是商品明细（SKU 编码 + 数量 + 可选库位编码 + 可选批次编码，数量必须是正数，支持 3 位小数——散装/称重场景，如 0.5 表示半斤）。数量按 SKU 的基本单位计；SKU 定义了包装单位（wms.sku.create 的 packages，如 1 箱 = 24 瓶）时行上可传 unit 选包装单位录入（quantity 填 2 箱就是 2），系统自动换算成基本单位入账，库存恒按基本单位记。行上的 locationCode 指定收货上架/发货扣减的库位（缺省为默认库位 DEFAULT）。库位划进了库区时，收货、客退、拣货发货、退供要符合该库区的分类；未分区和 DEFAULT 不限制，工作区关掉的分类也不再限制；batchNo 指定批次（缺省为虚拟批次 DEFAULT）：入库行声明批次并可带 batchExpiryDate 效期（YYYY-MM-DD，同批次后继必须一致）。出库行写了批次就只扣该批次；没写批次的行按仓库统一的分配策略扣。出库在建单时就按落定后的每一桶校验余量、别人的拣货占用、冻结和过期拦截，不够就拒绝且不产生单据；改明细同样校验。入库建单不查库存。可选 partnerCode 关联往来单位（入库单选供应商，出库单选客户，种类不匹配会被拒绝）。批次怎么扣不在单据上指定，是 core.wms 设置 defaultAllocation（strict=严格桶不分配，没写批次只扣 DEFAULT / fifo=先进先出 / fefo=先到期先出，缺省 strict）。fifo 或 fefo 时，没写批次的行在该行库位内拆成具体批次，一行可拆多批；写了批次的行不参与拆分。要改规则用 profile.propose 改 /modules/core.wms/settings/defaultAllocation，确认后生效，不要传 allocation。退货单不按分配策略拆行。同单同 SKU 可分不同库位/批次多行，但同 SKU 同库位同批次不可重复。orderNo 不传或空着则按编号规则生成（普通入库、出库、预报、客退、退供各用各的模板），传了就用传入的。module.return 启用时可传 returnOf 原单号：入库单退已发货的出库单（客退，收货时加库存），出库单退已收货的入库单（退供，发货时扣库存）。数量按 SKU 和批次不能超过原单已入账再减去未取消的退货，批次必须是原单上的批次，不按分配策略拆行。不传 returnOf 就是普通出入库。停用后退货参数会被拒绝，已开出的退货单仍可继续流转。module.asn 启用时可传 asn=true 把入库单开成到货预报（状态已预报，可选 expectedAt 预计到货日 YYYY-MM-DD）：收货前不加库存，收到货再转入 received 才加库存，取消预报不动库存。不传 asn 就是直接入库。停用后预报参数会被拒绝，已经预报的单仍可收货或取消。预报不能同时是退货，也不能开出库单。写了批次或库位之后能不能换，也是仓库设置 specifiedBatchConstraint、specifiedLocationConstraint（prefer=可以换，lock=不能换），不要在单据上传这两个参数。没填的批次和库位不受这两项限制。退货单的批次始终锁定，序列号商品的库位和批次始终锁定。module.price 启用时行上可传 unitPrice（按基本单位）。不传时入库用商品成本价、出库用售价，退货沿用原单的单价；传 null 表示这行不标价。停用后单价参数会被拒绝，已记下的单价仍留在单据上。module.release 启用时，新建出库单进入待释放，不直接可拣；放行用 wms.release.run，按可承诺量整单放。优先级 priority 为 1 到 9，缺省 5，数字越小越先放。停用后新出库单仍从已创建走原流程。',
     permission: 'write',
     parameters: {
       type: 'object',
@@ -418,6 +499,10 @@ export function createOrderTools(resolveWorkspace: WorkspaceResolver): ToolDefin
         expectedAt: {
           type: 'string',
           description: '预计到货日（可选，YYYY-MM-DD）。只能和 asn=true 一起用。',
+        },
+        priority: {
+          type: 'integer',
+          description: '释放优先级（可选，1-9，只对出库单）。缺省 5。数字越小越先放。订单释放开着时才会用来排队。',
         },
       },
       required: ['direction', 'lines'],
@@ -562,36 +647,56 @@ export function createOrderTools(resolveWorkspace: WorkspaceResolver): ToolDefin
             batchNo: resolveBatch(line.batchNo, line.batchExpiryDate).batchNo,
             quantity: quantizeQty(line.quantity),
           })),
+          [],
+          { wholePallets: true },
         );
       }
 
       const orderId = randomUUID();
-      ctx.appendEvent(WMS_EVENT_TYPES.orderCreated, {
-        orderId,
-        orderNo,
-        direction: params.direction,
-        partnerId,
-        returnOfOrderId,
-        ...(wantsAsn ? { asn: expectedAt ? { expectedAt } : {} } : {}),
-        // M12：分配后行集（未启用分配时即原始行集）——事件形态与 M11 逐字节同构
-        lines: resolvedLines.map((l) => {
-          const batch = resolveBatch(l.batchNo, l.batchExpiryDate);
-          return {
-            skuId: ws.skus.byCode(l.skuCode)!.id,
-            quantity: quantizeQty(l.quantity),
-            locationId: resolveLocation(ws, l.locationCode).locationId,
-            batchNo: batch.batchNo,
-            batchExpiryDate: batch.batchExpiryDate,
-            ...(l.enteredQty !== undefined ? { enteredQty: l.enteredQty, enteredUnit: l.enteredUnit } : {}),
-            ...(l.serials && l.serials.length > 0 ? { serials: l.serials } : {}),
-            ...(typeof l.unitPrice === 'number' ? { unitPrice: l.unitPrice } : {}),
-          };
-        }),
-        note: params.note,
-        ...(params.direction === 'out' && returnOf ? { batchConstraint: 'lock' as const } : {}),
+      const releaseOn = params.direction === 'out' && moduleOn(ws.profile.getSnapshot(), 'module.release');
+      const priority = readOutboundPriority(params.direction, params.priority, releaseOn);
+      const createdLines = resolvedLines.map((l) => {
+        const batch = resolveBatch(l.batchNo, l.batchExpiryDate);
+        return {
+          skuId: ws.skus.byCode(l.skuCode)!.id,
+          quantity: quantizeQty(l.quantity),
+          locationId: resolveLocation(ws, l.locationCode).locationId,
+          batchNo: batch.batchNo,
+          batchExpiryDate: batch.batchExpiryDate,
+          ...(l.enteredQty !== undefined ? { enteredQty: l.enteredQty, enteredUnit: l.enteredUnit } : {}),
+          ...(l.serials && l.serials.length > 0 ? { serials: l.serials } : {}),
+          ...(typeof l.unitPrice === 'number' ? { unitPrice: l.unitPrice } : {}),
+        };
+      });
+      ws.runAtomic(() => {
+        ctx.appendEvent(WMS_EVENT_TYPES.orderCreated, {
+          orderId,
+          orderNo,
+          direction: params.direction,
+          partnerId,
+          returnOfOrderId,
+          ...(wantsAsn ? { asn: expectedAt ? { expectedAt } : {} } : {}),
+          ...(priority !== undefined ? { priority } : {}),
+          lines: createdLines,
+          note: params.note,
+          ...(params.direction === 'out' && returnOf ? { batchConstraint: 'lock' as const } : {}),
+        });
+        if (releaseOn) {
+          ctx.appendEvent(WMS_EVENT_TYPES.orderStateChanged, {
+            orderId,
+            orderNo,
+            direction: 'out',
+            from: 'created',
+            to: 'pending_release',
+          });
+        }
       });
       ws.sync();
-      return { orderId, orderNo, state: wantsAsn ? ('announced' as const) : ('created' as const) };
+      return {
+        orderId,
+        orderNo,
+        state: wantsAsn ? ('announced' as const) : releaseOn ? ('pending_release' as const) : ('created' as const),
+      };
     },
   };
 
@@ -599,11 +704,13 @@ export function createOrderTools(resolveWorkspace: WorkspaceResolver): ToolDefin
     orderNo: string;
     to: string;
     lines?: { skuCode: string; locationCode?: string; batchNo?: string; quantity: number }[];
+    qcResult?: 'pass' | 'concession' | 'fail';
+    qcNote?: string;
   }> = {
     id: 'wms.order.transition',
     label: '单据状态转移',
     description:
-      '推进单据状态，并按该转移的库存效应联动库存（按行的库位 + 批次）。未在转移上声明 effect 时：入库进入 received（可用 settings.inboundIncreaseState 改名）按行增加库存；出库进入 picking（outboundCheckState）只预检余量；出库进入 shipped（outboundDecreaseState）按行扣减。转移上的 effect（increase/decrease/check/none）优先于这三键。module.reversal 启用时，已收货可取消并扣回，已发货可取消并加回；停用后这两条转移不可用。module.partial 启用时，会改库存的转移可以带 lines 声明实收/实发（不大于该行订单数量，0 表示这行没到/没发）；不带 lines 按订单数量整单入账。停用 module.partial 后不能改少。已经入账的行，冲销按已入账数量，不能再改。合法目标由当前流程决定。过期批次拦截只作用于出库履约，不拦截入库冲销。拣货关单不走本工具的短发。module.reservation 启用时，出库进入只预检的状态会按行占用可用量，其他出库单不能再拿走；发货或取消时释放。停用后新的拣货不再占用，已有占用仍会在发货或取消时释放。module.picking 启用时，出库从已创建进入拣货中（只预检）。拣货单关单后进入已拣货并按实拣扣减，再到本工具从已拣货发货（这一步不再扣库存）。不能用本工具直接发货、标成已拣货或完成。停用后已创建直接发货（预检并扣减），已经在拣货中的单仍可发货或取消，已经是已拣货的单仍可发货。有未关拣货单时，直接发货会被拒绝。module.putaway 启用时，已收货的入库单不能直接完成，要先用 wms.order.putaway 上架（可归位）；停用后已收货直接完成。已经上架的单仍可完成。module.qc 启用时，已收货要先质检（wms.order.transition 到 inspected），不能直接上架或完成；停用后收货后按上架开关继续。已经质检的单仍可上架或完成。module.wave 启用时，已创建要先用 wms.wave.create 把一张或多张出库单组成一个波次（进入 waved，不动库存，按库位把数量加总）。不能用本工具直接改成 waved，也不能跳过波次去拣货、发货或完成。整波拣货用 wms.wave.pick，生成一张拣货单。停用后从已创建继续。已经组波的单仍可拣货、发货或取消；还在未拣波次里的单不能单独转入拣货。module.review 启用时，要先到 reviewed 才能打包、装车或发货。module.pack 启用时，要先到 packed 才能装车或发货。module.load 启用时，要先到 loaded 才能发货。复核、打包和装车不扣库存。拣货已经扣过的，发货不再扣。停用后新单跳过该步，已经进入该步的单仍可继续。取消或删除开错的单用 wms.order.cancel，不要用本工具把目标设成 canceled。',
+      '推进单据状态，并按该转移的库存效应联动库存（按行的库位 + 批次）。未在转移上声明 effect 时：入库进入 received（可用 settings.inboundIncreaseState 改名）按行增加库存；出库进入 picking（outboundCheckState）只预检余量；出库进入 shipped（outboundDecreaseState）按行扣减。转移上的 effect（increase/decrease/check/none）优先于这三键。module.reversal 启用时，已收货可取消并扣回，已发货可取消并加回；停用后这两条转移不可用。module.partial 启用时，会改库存的转移可以带 lines 声明实收/实发（不大于该行订单数量，0 表示这行没到/没发）；不带 lines 按订单数量整单入账。停用 module.partial 后不能改少。已经入账的行，冲销按已入账数量，不能再改。合法目标由当前流程决定。过期批次拦截只作用于出库履约，不拦截入库冲销。拣货关单不走本工具的短发。module.reservation 启用时，出库进入只预检的状态会按行占用可用量，其他出库单不能再拿走；发货或取消时释放。停用后新的拣货不再占用，已有占用仍会在发货或取消时释放。module.picking 启用时，出库从已创建进入拣货中（只预检）。拣货单关单后进入已拣货并按实拣扣减，再到本工具从已拣货发货（这一步不再扣库存）。不能用本工具直接发货、标成已拣货或完成。停用后已创建直接发货（预检并扣减），已经在拣货中的单仍可发货或取消，已经是已拣货的单仍可发货。有未关拣货单时，直接发货会被拒绝。module.putaway 启用时，已收货的入库单不能直接完成，要先用 wms.order.putaway 上架（可归位）；停用后已收货直接完成。已经上架的单仍可完成。module.qc 启用时，已收货要先质检，不能直接上架或完成。合格或让步用 to=inspected 并带 qcResult=pass 或 concession；不合格用 to=qc_failed 且 qcResult=fail，可选 qcNote。不合格可以取消，并按已收数量扣回。停用后收货后按上架开关继续。已经质检的单仍可上架或完成。module.wave 启用时，已创建要先用 wms.wave.create 把一张或多张出库单组成一个波次（进入 waved，不动库存，按库位把数量加总）。不能用本工具直接改成 waved，也不能跳过波次去拣货、发货或完成。整波拣货用 wms.wave.pick，生成一张拣货单。停用后从已创建继续。已经组波的单仍可拣货、发货或取消；还在未拣波次里的单不能单独转入拣货。module.review 启用时，要先到 reviewed 才能打包、装车或发货。module.pack 启用时，要先到 packed 才能装车或发货。module.load 启用时，要先到 loaded 才能发货。复核、打包和装车不扣库存。拣货已经扣过的，发货不再扣。停用后新单跳过该步，已经进入该步的单仍可继续。取消或删除开错的单用 wms.order.cancel，不要用本工具把目标设成 canceled。module.release 启用时，已创建要先到待释放，待释放要在释放页放行到已释放，不能用本工具直接改成已释放，也不能跳过释放去组波、拣货或发货。放行不扣库存。停用后新单跳过待释放。',
     permission: 'write',
     parameters: {
       type: 'object',
@@ -617,6 +724,12 @@ export function createOrderTools(resolveWorkspace: WorkspaceResolver): ToolDefin
             '实收/实发（可选，module.partial）。每项 { skuCode, quantity, locationCode?, batchNo? }。缺省行按订单数量。',
           items: { type: 'object' },
         },
+        qcResult: {
+          type: 'string',
+          enum: ['pass', 'concession', 'fail'],
+          description: '质检结果。合格 pass、让步 concession 配合 to=inspected；不合格 fail 配合 to=qc_failed。',
+        },
+        qcNote: { type: 'string', description: '质检说明（可选）' },
       },
       required: ['orderNo', 'to'],
     },
@@ -631,6 +744,7 @@ export function createOrderTools(resolveWorkspace: WorkspaceResolver): ToolDefin
       '不能从账上抹掉，单号不回收。当前流程有通向已取消的边才成功：已创建、到货预报、已组波、拣货中通常可以取消，不动库存，拣货占用会释放。' +
       '单据冲销开着时，已收货取消会按已入账数量扣回，已发货取消会加回。' +
       '已完成、已上架、已质检、已拣货、已复核、已打包、已装车，或流程里没有这条边时会拒绝。' +
+      '质检不合格可以取消，并按已收数量扣回。' +
       '用户说删掉、作废、不要了，用本工具。',
     permission: 'write',
     parameters: {
@@ -951,6 +1065,7 @@ export function createOrderTools(resolveWorkspace: WorkspaceResolver): ToolDefin
               quantity: line.quantity,
             })),
             [order.id],
+            { wholePallets: true },
           );
         }
         payload.lines = resolved;

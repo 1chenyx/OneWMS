@@ -18,7 +18,7 @@ function setup(): ReturnType<typeof createApp> {
   ctx = createAppContext({ dbPath: ':memory:', workspaceId: 'ws-wms-routes-test' });
   // 这些端点测的是收货、上架、拣货和发货。质检、波次、复核、打包、装车默认开着且必做，先关掉。
   const snapshot = ctx.ws.profile.getSnapshot();
-  const patch: PatchOp[] = ['module.qc', 'module.wave', 'module.review', 'module.pack', 'module.load']
+  const patch: PatchOp[] = ['module.qc', 'module.wave', 'module.review', 'module.pack', 'module.load', 'module.release']
     .filter((id) => snapshot.modules[id]?.enabled === true)
     .map((id) => ({ op: 'replace', path: `/modules/${id}/enabled`, value: false }));
   if (patch.length > 0) {
@@ -1888,5 +1888,51 @@ describe('看板低库存全量', () => {
     const bad = await app.request('/api/dashboard/stock?full=2');
     expect(bad.status).toBe(400);
     expect(((await bad.json()) as { code: string }).code).toBe('BAD_QUERY');
+  });
+});
+
+describe('承运商端点（module.carrier）', () => {
+  it('建档并登记运单后，出库单带上承运商；没有运单不能补轨迹', async () => {
+    const app = setup();
+    const created = await post(app, '/api/carriers', { carrierCode: 'SF', name: '顺丰', serviceType: 'express' });
+    expect(created.status).toBe(201);
+
+    const duplicate = await post(app, '/api/carriers', { carrierCode: 'SF', name: '顺丰', serviceType: 'express' });
+    expect(duplicate.status).toBe(400);
+    expect(((await duplicate.json()) as { code: string }).code).toBe('WMS_CARRIER_EXISTS');
+
+    await post(app, '/api/skus', { skuCode: 'A-1', name: '螺丝' });
+    await post(app, '/api/inventory/adjust', { skuCode: 'A-1', delta: 4, reason: '期初' });
+    await post(app, '/api/orders', { direction: 'out', orderNo: 'OUT-1', lines: [{ skuCode: 'A-1', quantity: 1 }] });
+
+    const missing = await post(app, '/api/shipments/track', { orderNo: 'OUT-1', node: 'picked_up' });
+    expect(missing.status).toBe(400);
+    expect(((await missing.json()) as { code: string }).code).toBe('WMS_SHIPMENT_NOT_FOUND');
+
+    const assigned = await post(app, '/api/shipments/assign', {
+      orderNo: 'OUT-1',
+      carrierCode: 'SF',
+      waybillNo: 'WB-1',
+    });
+    expect(assigned.status).toBe(200);
+
+    const orders = (await (await app.request('/api/orders')).json()) as {
+      orderNo: string;
+      state: string;
+      carrierCode?: string;
+      carrierName?: string;
+      waybillNo?: string;
+    }[];
+    expect(orders.find((order) => order.orderNo === 'OUT-1')).toMatchObject({
+      state: 'created',
+      carrierCode: 'SF',
+      carrierName: '顺丰',
+      waybillNo: 'WB-1',
+    });
+
+    const tracked = await post(app, '/api/shipments/track', { orderNo: 'OUT-1', node: 'picked_up', note: '网点' });
+    expect(tracked.status).toBe(200);
+    const shipment = (await tracked.json()) as { tracks: { node: string; label: string; note: string | null }[] };
+    expect(shipment.tracks[0]).toMatchObject({ node: 'picked_up', label: '揽收', note: '网点' });
   });
 });
