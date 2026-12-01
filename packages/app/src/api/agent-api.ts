@@ -10,7 +10,10 @@ export interface AgentDef {
   model?: string;
   /** default：工具跟着内置策略走；custom：用保存的清单 */
   toolGrant?: 'default' | 'custom';
-  /** v2 预留（管理页灰显）：助手按角色分配 */
+  /**
+   * 谁可以选用这个助手（平台四档 viewer / clerk / admin / owner）。
+   * 空或不传表示不额外限制。不是额外权限。本机模式保存了也不过滤。
+   */
   allowedRoles?: string[];
 }
 

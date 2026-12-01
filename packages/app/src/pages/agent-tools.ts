@@ -1,4 +1,5 @@
 import type { AgentDef } from '../api/client';
+import { roleLabel } from '../lib/connection';
 
 /**
  * 助手管理页的工具分组。
@@ -423,6 +424,11 @@ function agentLabel(agent: AgentDef): string {
   return agent.name.trim() || agent.id.trim() || '未命名';
 }
 
+function rolePhrase(roles: readonly string[] | undefined): string {
+  if (!roles || roles.length === 0) return '不限制谁可以选用';
+  return `只有${roles.map((role) => roleLabel(role)).join('、')}可以选用`;
+}
+
 /** 和当前生效的清单比，列出这次要改的助手。空数组表示没有差别。 */
 export function agentChangeLines(
   before: readonly AgentDef[],
@@ -443,6 +449,7 @@ export function agentChangeLines(
     if (agentSnapshot([old]) === agentSnapshot([agent])) continue;
     if (old.name !== agent.name) lines.push(`「${agentLabel(old)}」改名为「${name}」，${summary}`);
     else if (!sameIds(old.tools, agent.tools)) lines.push(`「${name}」改为${summary}`);
+    else if (!sameIds(old.allowedRoles ?? [], agent.allowedRoles ?? [])) lines.push(`「${name}」改为${rolePhrase(agent.allowedRoles)}`);
     else lines.push(`「${name}」的说明或人设有改动`);
   }
   for (const agent of before) {

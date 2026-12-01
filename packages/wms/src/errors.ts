@@ -855,6 +855,16 @@ export class PickingNotOpenError extends CoreError {
   }
 }
 
+/** 同一张拣货单上的出库单会进入不同状态 */
+export class PickingCloseSplitError extends CoreError {
+  constructor(pickingNo: string) {
+    super(
+      'PICKING_CLOSE_SPLIT',
+      `拣货单 ${pickingNo} 里的出库单会进入不同状态。同一张拣货单不能一半已拣货、一半已发货。先把条件改成同一目标，再关单。`,
+    );
+  }
+}
+
 /** 关单时仍有未拣满的行 */
 export class PickingIncompleteError extends CoreError {
   constructor(pickingNo: string, unpicked: number) {
@@ -1097,6 +1107,16 @@ export class WavePickUnavailableError extends CoreError {
     super(
       'WMS_WAVE_PICK_UNAVAILABLE',
       `波次 ${waveNo} 的拣货清单在波次页。拣货关着，各张单继续去复核、打包、装车或发货。`,
+    );
+  }
+}
+
+/** 波次里各单进入拣货的库存效果不一致。整波不写事件。 */
+export class WaveEffectSplitError extends CoreError {
+  constructor(waveNo: string) {
+    super(
+      'WMS_WAVE_EFFECT_SPLIT',
+      `波次 ${waveNo} 里的出库单在进入拣货时库存效果不一致。整波不动。先把条件改成同一种效果，再按波次拣货。`,
     );
   }
 }

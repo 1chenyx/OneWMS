@@ -4,6 +4,7 @@ import {
   OLLAMA_DEFAULT_BASE_URL,
   CONTEXT_BUDGET,
   agentToolCatalog,
+  agentsVisibleToActor,
   createAgentFromDef,
   createVercelLlmProvider,
   readAgentDefs,
@@ -389,7 +390,11 @@ export function chatRoutes(ctx: AppContext): Hono {
         return c.json({ code: 'BAD_REQUEST', message: 'message 不能为空' }, 400);
       }
       const agentId = typeof body.agentId === 'string' && body.agentId.trim() ? body.agentId.trim() : 'general';
-      const def = readAgentDefs(ctx.ws).find((d) => d.id === agentId);
+      // 与 GET /api/agents 同一份可见性。点名被隐藏的助手就是没有这个助手。
+      const def = agentsVisibleToActor(readAgentDefs(ctx.ws), {
+        platformTrusted: platformActorTrusted(),
+        role: c.req.header('x-one-role')?.trim(),
+      }).find((d) => d.id === agentId);
       if (!def) {
         return c.json(
           { code: 'AGENT_NOT_FOUND', message: `助手 "${agentId}" 不存在（GET /api/agents 查看可用清单）` },

@@ -186,6 +186,7 @@ export { listCarriers, listShipments } from './queries/carrier-queries.js';
 export { listZones } from './queries/zone-queries.js';
 export type { ZoneListRow } from './queries/zone-queries.js';
 export { getProduct, listProducts, withProductCode, withSkuCount } from './queries/product-queries.js';
+export { mergeEntityExt, redactEntityRecords } from './state/ext-audience.js';
 export type { ProductListRow, SkuListRow } from './queries/product-queries.js';
 export { ZONE_KINDS, isZoneKind, readEnabledZoneKinds, zoneKindLabel } from './zone-kinds.js';
 export type { ZoneKind } from './zone-kinds.js';
@@ -372,6 +373,7 @@ export {
   PickingExistsError,
   PickingNotOpenError,
   PickingIncompleteError,
+  PickingCloseSplitError,
   PickingOverPickError,
   PickingOrderStateError,
   PickingLineNotFoundError,
@@ -408,6 +410,7 @@ export {
   WaveNotOpenError,
   WaveMembersMovedError,
   WavePickUnavailableError,
+  WaveEffectSplitError,
   ReviewRequiredError,
   PackRequiredError,
   LoadRequiredError,

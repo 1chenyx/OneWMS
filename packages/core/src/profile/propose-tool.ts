@@ -23,8 +23,9 @@ export function createProfileProposeTool(service: ProfileService): ToolDefinitio
       '提交一份 JSON Patch（RFC 6902 子集：add/replace/remove）提议修改系统配置。' +
       '允许的路径根：/schema（字段）、/workflows（流程）、/modules（模块设置）。' +
       '规则：隐藏字段用 replace 把 visible 改为 false（禁止 remove，数据永不删除）；' +
+      '按角色隐藏扩展字段用 replace .../visibleTo，值是 viewer、clerk、admin、owner 的非空数组，且至少包含 owner、admin、clerk 之一，null 表示取消；这只决定谁能看见，不授予权限；' +
       '新增字段用 add 到 /schema/entities/{实体}/extensions/-，value 含 key/label/type/providedBy；' +
-      '流程的 when 条件只允许 module.{id}.enabled 或其否定。' +
+      '流程的 when 可以是 module.{id}.enabled 或其否定，也可以是带 op 的条件（module、cmp、in、all、any、not）。不要写 && 或 || 字符串，不要写脚本。' +
       '不要改 /modules/module.integration：对接外部系统会拒绝，那是 integration.propose，归系统对接助手。' +
       '本工具只生成待确认提议并返回影响报告——必须把报告内容如实转述给用户，等待用户亲自确认后配置才会生效；你无权代替用户确认，也不要声称已应用。',
     permission: 'write',

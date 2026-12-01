@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { allocateCode } from '../numbering/allocate.js';
 import { orderNumberPlace } from '../numbering/pattern.js';
 import { evalWhenCondition, type ToolContext, type ToolDefinition } from '@one/core';
+import { orderWhenBag } from '../state/order-when.js';
 import type { WmsWorkspace } from '../wms.js';
 import { readWmsSettings } from '../config/wms-settings.js';
 import { DEFAULT_BATCH_NO, WMS_EVENT_TYPES } from '../events/catalog.js';
@@ -207,7 +208,7 @@ export function applyOrderTransition(
   const workflow = snapshot.workflows[WORKFLOW_BY_DIRECTION[order.direction]];
   if (!workflow) throw new WorkflowNotFoundError(order.direction);
   const activeTransitions = workflow.transitions.filter((t) =>
-    evalWhenCondition(t.when, snapshot.modules),
+    evalWhenCondition(t.when, snapshot.modules, orderWhenBag(order)),
   );
   assertReleaseGate(snapshot, order, params.to);
   assertTransition(activeTransitions, order.direction, order.state, params.to);

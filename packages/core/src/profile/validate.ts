@@ -5,6 +5,8 @@ import type {
 } from './profile-types.js';
 import { PATCH_ROOTS } from './profile-types.js';
 import { applyPatch, parsePointer } from './patch.js';
+import { audienceVisibleToError } from './audience.js';
+import { whenFieldError, whenIsComplement, whenSyntaxError, type WhenInput } from './when.js';
 
 /**
  * 校验管线（DESIGN.md §9.1 三关的 v1 实现，纯函数）。
@@ -37,7 +39,6 @@ export interface ValidationResult {
 }
 
 const FIELD_TYPES = ['string', 'number', 'boolean', 'date', 'json'] as const;
-const WHEN_RE = /^!?(module\.[A-Za-z0-9][A-Za-z0-9._-]*)\.enabled$/;
 const EFFECT_VALUES = new Set(['increase', 'decrease', 'check', 'none']);
 
 /**
@@ -112,6 +113,7 @@ export function validatePatch(snapshot: ProfileSnapshot, patch: PatchOp[]): Vali
       candidate = structuredClone(snapshot);
       for (const e of missingEntities) candidate.schema.entities[e] = { extensions: [] };
     }
+    candidate = plantVisibleToSlots(candidate, normalized);
     try {
       candidate = applyPatch(candidate, normalized);
     } catch (e) {
@@ -128,7 +130,7 @@ export function validatePatch(snapshot: ProfileSnapshot, patch: PatchOp[]): Vali
 
 // ── 字段操作约束 ─────────────────────────────────────────
 
-/** /schema/** 只允许两种形态：add 整个 extension 对象、replace visible 布尔 */
+/** /schema/** 只允许：add 整个 extension 对象、replace visible 布尔、replace visibleTo 受众 */
 function validateSchemaOp(op: PatchOp, errors: ValidationIssue[]): void {
   const segments = parsePointer(op.path);
 
@@ -163,6 +165,10 @@ function validateSchemaOp(op: PatchOp, errors: ValidationIssue[]): void {
     if (v.visible !== undefined && typeof v.visible !== 'boolean') {
       errors.push(issue('FIELD_ADD_VALUE', `字段 ${String(v.key)} 的 visible 必须是布尔值`, op.path));
     }
+    if (v.visibleTo !== undefined) {
+      const audience = audienceVisibleToError(v.visibleTo);
+      if (audience) errors.push(issue('FIELD_VISIBLE_TO', `字段 ${String(v.key)} 的${audience}`, op.path));
+    }
     return;
   }
 
@@ -175,9 +181,14 @@ function validateSchemaOp(op: PatchOp, errors: ValidationIssue[]): void {
       segments[3] === 'extensions' &&
       segments[4] !== undefined &&
       /^\d+$/.test(segments[4]) &&
-      segments[5] === 'visible';
+      (segments[5] === 'visible' || segments[5] === 'visibleTo');
     if (!ok) {
-      errors.push(issue('FIELD_REPLACE_SHAPE', `字段只允许 replace .../visible（改 label/type 属于模块系统职责），实际 "${op.path}"`, op.path));
+      errors.push(issue('FIELD_REPLACE_SHAPE', `字段只允许 replace .../visible 或 .../visibleTo（改 label/type 属于模块系统职责），实际 "${op.path}"`, op.path));
+      return;
+    }
+    if (segments[5] === 'visibleTo') {
+      const audience = audienceVisibleToError(op.value);
+      if (audience) errors.push(issue('FIELD_VISIBLE_TO', audience, op.path));
       return;
     }
     if (typeof op.value !== 'boolean') {
@@ -186,7 +197,54 @@ function validateSchemaOp(op: PatchOp, errors: ValidationIssue[]): void {
   }
 }
 
+/**
+ * replace .../visibleTo 的目标键在空列时不出现在快照上。
+ * JSON Patch 的 replace 要求键已存在，所以先补上 null，替换才能落到影响报告里。
+ * null 与缺省一样，表示不按角色隐藏。
+ */
+function plantVisibleToSlots(snapshot: ProfileSnapshot, patch: PatchOp[]): ProfileSnapshot {
+  let cloned: ProfileSnapshot | undefined;
+  for (const op of patch) {
+    if (op.op !== 'replace') continue;
+    const seg = parsePointer(op.path);
+    if (seg.length !== 6 || seg[5] !== 'visibleTo') continue;
+    const current = (cloned ?? snapshot).schema.entities[seg[2]]?.extensions[Number(seg[4])];
+    if (!current || Object.prototype.hasOwnProperty.call(current, 'visibleTo')) continue;
+    cloned ??= structuredClone(snapshot);
+    const target = cloned.schema.entities[seg[2]]?.extensions[Number(seg[4])];
+    if (target) (target as { visibleTo?: unknown }).visibleTo = null;
+  }
+  return cloned ?? snapshot;
+}
+
 // ── 语义关：结构 + 连通性 ────────────────────────────────
+
+/** 平台四档。与目录库 memberships.role 一致，不是本机 module.rbac 的 id。 */
+const PLATFORM_AGENT_ROLES = new Set(['viewer', 'clerk', 'admin', 'owner']);
+
+function validateAgentAllowedRoles(modId: string, settings: unknown, errors: ValidationIssue[]): void {
+  if (modId !== 'core.ai') return;
+  if (typeof settings !== 'object' || settings === null || Array.isArray(settings)) return;
+  const agents = (settings as { agents?: unknown }).agents;
+  if (!Array.isArray(agents)) return;
+  for (let index = 0; index < agents.length; index++) {
+    const item = agents[index];
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue;
+    const record = item as Record<string, unknown>;
+    if (!Object.prototype.hasOwnProperty.call(record, 'allowedRoles') || record.allowedRoles === undefined) continue;
+    const roles = record.allowedRoles;
+    const label = typeof record.id === 'string' && record.id.trim() ? record.id.trim() : `第 ${index + 1} 项`;
+    const path = '/modules/core.ai/settings/agents';
+    if (!Array.isArray(roles)) {
+      errors.push(issue('AGENT_ROLE', `助手 ${label} 的 allowedRoles 必须是角色数组，只能包含 viewer、clerk、admin、owner`, path));
+      continue;
+    }
+    const bad = roles.filter((role) => typeof role !== 'string' || !PLATFORM_AGENT_ROLES.has(role));
+    if (bad.length === 0) continue;
+    const shown = bad.map((role) => (typeof role === 'string' ? role : JSON.stringify(role))).join('、');
+    errors.push(issue('AGENT_ROLE', `助手 ${label} 的 allowedRoles 只能是 viewer、clerk、admin、owner，不能写 ${shown}`, path));
+  }
+}
 
 function validateSemantics(s: ProfileSnapshot, errors: ValidationIssue[], warnings: ValidationIssue[]): void {
   // schema：字段结构 + 同实体 key 唯一
@@ -222,6 +280,9 @@ function validateSemantics(s: ProfileSnapshot, errors: ValidationIssue[], warnin
     }
     if (mod.settings !== undefined && (typeof mod.settings !== 'object' || mod.settings === null || Array.isArray(mod.settings))) {
       errors.push(issue('MODULE_SETTINGS', `模块 ${modId} 的 settings 必须是对象`));
+    } else {
+      // 非空 allowedRoles 只能是平台四档。缺省、缺席、空数组不加限制。不接受本机 role.keeper。
+      validateAgentAllowedRoles(modId, mod.settings, errors);
     }
     // 声明式模块的 manifest 随 modules 段落账（B.1）。这里**不跑完整 validateManifest**：
     // 一是安装时 ModuleRegistry 已经跑过，二是那会让 profile 层反向依赖 modules 层。
@@ -263,16 +324,20 @@ function validateWorkflow(wfId: string, wf: WorkflowDef, errors: ValidationIssue
     }
   }
 
-  // transitions 引用完整 + when 语法域（§5.3：只认模块开关）
-  const outEdges = new Map<string, { to: string; when?: string }[]>();
+  // transitions 引用完整 + when 语法（旧字符串或 JSON 条件树，没有 eval）
+  const outEdges = new Map<string, { to: string; when?: WhenInput }[]>();
   for (const tr of wf.transitions) {
     for (const endpoint of [tr.from, tr.to]) {
       if (!ids.has(endpoint)) {
         errors.push(issue('WF_REF', `流程 ${wfId} 的转移 ${tr.from}→${tr.to} 引用了不存在的状态 ${endpoint}`));
       }
     }
-    if (tr.when !== undefined && !WHEN_RE.test(tr.when)) {
-      errors.push(issue('WF_WHEN', `流程 ${wfId} 的转移 ${tr.from}→${tr.to} 的 when 条件非法: "${tr.when}"（只允许 module.{id}.enabled 或其否定）`));
+    const syntax = whenSyntaxError(tr.when);
+    if (syntax) {
+      errors.push(issue('WF_WHEN', `流程 ${wfId} 的转移 ${tr.from}→${tr.to} 的 when 条件非法: ${syntax}`));
+    } else {
+      const field = whenFieldError(wfId, tr.when);
+      if (field) errors.push(issue('WF_WHEN_FIELD', `流程 ${wfId} 的转移 ${tr.from}→${tr.to} 的 when 字段不在单据头: ${field}`));
     }
     if (tr.effect !== undefined && !EFFECT_VALUES.has(tr.effect)) {
       errors.push(issue('WF_EFFECT', `流程 ${wfId} 的转移 ${tr.from}→${tr.to} 的 effect 非法: "${String(tr.effect)}"（只允许 increase / decrease / check / none）`));
@@ -310,15 +375,11 @@ function validateWorkflow(wfId: string, wf: WorkflowDef, errors: ValidationIssue
     const edges = outEdges.get(st.id) ?? [];
     if (edges.length === 0) continue;
     const unconditional = edges.some((e) => e.when === undefined);
-    const complementary = edges.some((e) => e.when !== undefined && edges.some((o) => o.when === negate(e.when!)));
+    const complementary = edges.some((e) => e.when !== undefined && edges.some((o) => o !== e && whenIsComplement(e.when, o.when)));
     if (!unconditional && !complementary) {
       warnings.push(issue('WF_MAY_STUCK', `流程 ${wfId} 的状态 ${st.id} 的所有出转移都带 when 条件且不互补——某些模块开关组合下流程可能停在该状态`, undefined, 'warning'));
     }
   }
-}
-
-function negate(when: string): string {
-  return when.startsWith('!') ? when.slice(1) : `!${when}`;
 }
 
 function issue(code: string, message: string, path?: string, severity: 'error' | 'warning' = 'error'): ValidationIssue {

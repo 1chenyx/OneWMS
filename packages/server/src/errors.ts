@@ -12,6 +12,7 @@ const STATUS_BY_CODE: Record<string, 404 | 409 | 422> = {
   PROPOSAL_STALE: 409, // 新鲜度：报告所见 ≠ 应用所得，请让 AI 重新提议
   PROPOSAL_STATE: 409, // 终态不可逆（已确认/已拒绝）
   PROFILE_VALIDATION: 422,
+  AGENT_ROLE: 422, // 助手 allowedRoles 不是平台四档
   KEY_EXISTS: 409, // 工作区密钥已存在（换密钥会使存量密文不可解，M7）
   // 声明式记录端点（B.3）：白名单外/记录不存在 → 404，乐观并发撞版本 → 409，列校验不过 → 422
   DYN_RECORD_NOT_FOUND: 404,

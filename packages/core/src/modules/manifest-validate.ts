@@ -16,6 +16,7 @@ import type {
 } from './manifest-types.js';
 import { DYN_RECORD_PREFIX, MODULE_CAPABILITIES, UI_PAGE_KINDS, UI_PAGE_PREFIX } from './manifest-types.js';
 import type { ValidationIssue } from '../profile/validate.js';
+import { whenFieldError, whenSyntaxError } from '../profile/when.js';
 
 const FIELD_TYPES = ['string', 'number', 'boolean', 'date', 'json'] as const;
 const SHARINGS = ['shared', 'private'] as const;
@@ -163,7 +164,7 @@ export function validateManifest(manifest: ModuleManifest): { errors: Validation
       errors.push(err('MANIFEST_WORKFLOWS', 'workflows.base 必须是对象（workflowId → 定义）', '/workflows/base'));
     } else {
       for (const [wfId, def] of Object.entries(base)) {
-        validateWorkflowDef(def, errors, `/workflows/base/${wfId}`);
+        validateWorkflowDef(def, errors, `/workflows/base/${wfId}`, wfId);
       }
     }
   }
@@ -173,7 +174,7 @@ export function validateManifest(manifest: ModuleManifest): { errors: Validation
       errors.push(err('MANIFEST_WORKFLOWS', 'workflows.contributes 必须是对象（workflowId → 贡献）', '/workflows/contributes'));
     } else {
       for (const [wfId, c] of Object.entries(contributes)) {
-        validateContribution(c, errors, `/workflows/contributes/${wfId}`);
+        validateContribution(c, errors, `/workflows/contributes/${wfId}`, wfId);
       }
     }
   }
@@ -525,12 +526,13 @@ function validateWorkflowDef(
   def: { states?: unknown; transitions?: unknown },
   errors: ValidationIssue[],
   at: string,
+  workflowId: string,
 ): void {
   if (typeof def !== 'object' || def === null || !Array.isArray((def as { states?: unknown }).states) || !Array.isArray((def as { transitions?: unknown }).transitions)) {
     errors.push(err('MANIFEST_WORKFLOW', `流程定义须含 states/transitions 数组`, at));
     return;
   }
-  const d = def as { states: { id?: unknown; label?: unknown }[]; transitions: { from?: unknown; to?: unknown; effect?: unknown }[] };
+  const d = def as { states: { id?: unknown; label?: unknown }[]; transitions: { from?: unknown; to?: unknown; effect?: unknown; when?: unknown }[] };
   if (d.states.length === 0) {
     errors.push(err('MANIFEST_WORKFLOW', `流程至少需要一个状态（states[0] 为初始态约定）`, at));
     return;
@@ -554,10 +556,11 @@ function validateWorkflowDef(
       errors.push(err('MANIFEST_WORKFLOW', `转移缺少 from/to`, `${at}/transitions`));
     }
     assertEffect(t, errors, `${at}/transitions`);
+    assertWhen(t.when, errors, `${at}/transitions`, workflowId);
   }
 }
 
-function validateContribution(c: ManifestContribution, errors: ValidationIssue[], at: string): void {
+function validateContribution(c: ManifestContribution, errors: ValidationIssue[], at: string, workflowId: string): void {
   if (typeof c !== 'object' || c === null || !Array.isArray(c.states) || !Array.isArray(c.transitions)) {
     errors.push(err('MANIFEST_CONTRIBUTES', `贡献须含 states/transitions 数组`, at));
     return;
@@ -581,7 +584,19 @@ function validateContribution(c: ManifestContribution, errors: ValidationIssue[]
       errors.push(err('MANIFEST_CONTRIBUTES', `贡献转移缺少 from/to`, `${at}/transitions`));
     }
     assertEffect(t, errors, `${at}/transitions`);
+    assertWhen(t.when, errors, `${at}/transitions`, workflowId);
   }
+}
+
+function assertWhen(when: unknown, errors: ValidationIssue[], at: string, workflowId: string): void {
+  if (when === undefined) return;
+  const syntax = whenSyntaxError(when);
+  if (syntax) {
+    errors.push(err('WF_WHEN', syntax, at));
+    return;
+  }
+  const field = whenFieldError(workflowId, when);
+  if (field) errors.push(err('WF_WHEN_FIELD', field, at));
 }
 
 const EFFECT_VALUES = new Set(['increase', 'decrease', 'check', 'none']);

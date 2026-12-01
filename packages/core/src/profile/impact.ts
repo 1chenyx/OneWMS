@@ -29,6 +29,30 @@ export interface ImpactReport {
   items: ImpactItem[];
 }
 
+function audienceText(value: readonly string[] | null | undefined): string {
+  if (!value || value.length === 0) return '';
+  return JSON.stringify(value);
+}
+
+function pushAudience(
+  items: ImpactItem[],
+  entity: string,
+  key: string,
+  field: { label: string; visibleTo?: readonly string[] | null },
+  before: readonly string[] | null | undefined,
+): void {
+  if (audienceText(before) === audienceText(field.visibleTo)) return;
+  const listed = field.visibleTo && field.visibleTo.length > 0;
+  items.push({
+    severity: 'info',
+    kind: 'field.audience',
+    target: `${entity}.${key}`,
+    description: listed
+      ? `字段「${field.label}」（${entity}.${key}）只对这些角色可见：${field.visibleTo!.join('、')}。这不授予权限`
+      : `字段「${field.label}」（${entity}.${key}）不再按角色隐藏`,
+  });
+}
+
 /** 生成影响报告：before/after 为应用前后快照，warnings 为校验管线的软提示 */
 export function buildImpactReport(
   before: ProfileSnapshot,
@@ -52,15 +76,19 @@ export function buildImpactReport(
           target: `${entity}.${key}`,
           description: `新增字段「${f.label}」（${entity}.${key}，类型 ${f.type}，提供者 ${f.providedBy}${f.visible ? '' : '，初始隐藏'}）`,
         });
-      } else if (prev.visible !== f.visible) {
-        items.push({
-          severity: 'info',
-          kind: f.visible ? 'field.restored' : 'field.hidden',
-          target: `${entity}.${key}`,
-          description: f.visible
-            ? `恢复字段「${f.label}」（${entity}.${key}）的可见性`
-            : `隐藏字段「${f.label}」（${entity}.${key}）——已录入的数据会保留，只是不再显示`,
-        });
+        pushAudience(items, entity, key, f, undefined);
+      } else {
+        if (prev.visible !== f.visible) {
+          items.push({
+            severity: 'info',
+            kind: f.visible ? 'field.restored' : 'field.hidden',
+            target: `${entity}.${key}`,
+            description: f.visible
+              ? `恢复字段「${f.label}」（${entity}.${key}）的可见性`
+              : `隐藏字段「${f.label}」（${entity}.${key}）——已录入的数据会保留，只是不再显示`,
+          });
+        }
+        pushAudience(items, entity, key, f, prev.visibleTo);
       }
     }
     for (const [key, f] of beforeFields) {

@@ -6,6 +6,7 @@
  */
 import type { FieldSharing } from '../registry/key-naming.js';
 import type { ProfileFieldType, WorkflowEffect } from '../profile/profile-types.js';
+import type { WhenExpr } from '../profile/when.js';
 import type { ParameterSchema } from '../bus/schema-validator.js';
 
 /** 内核版本（与 packages/core/package.json 的 version 保持同步——手写纪律，minCoreVersion 的比较基准） */
@@ -156,7 +157,7 @@ export interface ManifestUi {
 export interface ManifestWorkflowTransition {
   from: string;
   to: string;
-  when?: string;
+  when?: string | WhenExpr;
   effect?: WorkflowEffect;
 }
 

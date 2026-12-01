@@ -114,8 +114,10 @@ export interface AgentDefinition {
    */
   toolGrant?: 'default' | 'custom';
   /**
-   * 可使用的角色/用户清单（v2 预留：助手按角色分配）。v1 不消费——
-   * 字段仅透传保存，管理界面灰显「预留」。
+   * 谁可以选用这个助手。缺省、缺席或空数组不加限制。
+   * 非空时只能是平台四档 viewer、clerk、admin、owner，不接受本机 role.keeper。
+   * 平台旗标开启时，viewer / clerk 看不见不含自己的助手；admin / owner 仍看全量。
+   * 这不是授权。本机模式（旗标关闭）忽略这份名单。
    */
   allowedRoles?: string[];
 }
@@ -258,7 +260,14 @@ function asAgentDef(raw: unknown): AgentDefinition | undefined {
     tools: r.tools as string[],
     model: typeof r.model === 'string' && r.model.trim() ? r.model : undefined,
     ...(r.toolGrant === 'default' || r.toolGrant === 'custom' ? { toolGrant: r.toolGrant } : {}),
+    ...allowedRolesOf(r.allowedRoles),
   };
+}
+
+/** 空数组与缺席一样：不加限制，读出来不带这个字段。非字符串元素视为脏数据，丢掉名单。 */
+function allowedRolesOf(raw: unknown): { allowedRoles: string[] } | Record<string, never> {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.some((role) => typeof role !== 'string')) return {};
+  return { allowedRoles: [...raw] };
 }
 
 /**
@@ -285,6 +294,24 @@ export function readAgentDefs(ws: WmsWorkspace): AgentDefinition[] {
   const byId = new Map(builtins.map((def) => [def.id, def]));
   const aligned = defs.map((def) => alignBuiltinTools(def, byId.get(def.id)));
   return mergeCatalog(aligned, builtins, settings?.agentCatalogRevision);
+}
+
+/**
+ * 平台旗标关闭时忽略 allowedRoles（本机 role.manager 对不上这四个 id）。
+ * 开启且角色是 admin / owner：全量，管理页和他们的聊天都用这份。
+ * 其它角色：allowedRoles 非空且不含该角色的助手不出现。
+ */
+export function agentsVisibleToActor(
+  defs: readonly AgentDefinition[],
+  actor: { platformTrusted: boolean; role?: string },
+): AgentDefinition[] {
+  if (!actor.platformTrusted || actor.role === 'admin' || actor.role === 'owner') return [...defs];
+  const role = actor.role ?? '';
+  return defs.filter((def) => {
+    const allowed = def.allowedRoles;
+    if (!allowed || allowed.length === 0) return true;
+    return allowed.includes(role);
+  });
 }
 
 /** 旧清单没有系统对接助手时补上。管理页保存过当前版本之后，不再补。 */

@@ -1,4 +1,5 @@
 import { evalWhenCondition, type ToolDefinition } from '@one/core';
+import { orderWhenBag } from '../state/order-when.js';
 import type { WmsWorkspace } from '../wms.js';
 import { WMS_EVENT_TYPES } from '../events/catalog.js';
 import {
@@ -81,7 +82,7 @@ export function createPutawayTools(resolveWorkspace: WorkspaceResolver): ToolDef
       const workflow = snapshot.workflows[WORKFLOW_BY_DIRECTION[order.direction]];
       if (!workflow) throw new WorkflowNotFoundError(order.direction);
       const activeTransitions = workflow.transitions.filter((t) =>
-        evalWhenCondition(t.when, snapshot.modules),
+        evalWhenCondition(t.when, snapshot.modules, orderWhenBag(order)),
       );
       assertTransition(activeTransitions, order.direction, order.state, 'putaway');
 

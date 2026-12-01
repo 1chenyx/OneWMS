@@ -365,11 +365,9 @@ dyn_index(
 **双重价值**：活文档（客户照抄）+ 回归守卫（改动破坏扩展点则 CI 立刻红）。
 无需构建、无需 external 名单、无需 Node 版本对齐。
 
-### B.8 受限条件 DSL（已定调，暂不排期）
+### B.8 受限条件 DSL（已完成）
 
-**触发条件**：真实客户提出字段级业务规则需求（如「效期不足 30 天禁止出库」「同一库位禁止混批」）。
-
-现状：`profile-types.ts :: when` 只认 `module.{id}.enabled`；`effect` 只有 `increase`/`decrease`/`check`/`none` 四个枚举值。流程层表达能力非常窄。
+旧的 `when` 字符串仍然只认 `module.{id}.enabled` 或其否定，已落盘的事件不改写。新条件是一棵 JSON 树：`module`、`cmp`、`in`、`all`、`any`、`not`。单据头只放 `direction`、`priority`、`replenishment`、`batchConstraint`、`locationConstraint`、`qcResult`。效期天数、库存数量、库位混批不在这棵树里。`effect` 仍是 `increase` / `decrease` / `check` / `none`。
 
 **定调：做受限 DSL，不做通用表达式引擎。**
 
@@ -448,10 +446,9 @@ Phase B · 声明式模块（主线）
   [ ] B.7 纯 JSON 示例模块 + CI 全链路守卫
   ── 验收：一份 JSON 即可新增业务对象，端到端可用，AI 立刻可用，零第三方代码 ──
 
-B.8 · 受限条件 DSL（已定调，暂不排期）
-  触发条件：真实客户提出字段级业务规则需求
-  [ ] 白名单字段 + 白名单运算符 + 纯布尔组合；无循环/无函数调用/无副作用/无 I/O
-  [ ] 提案阶段静态校验（字段存在性 / 类型匹配 / 运算符适用性）
+B.8 · 受限条件 DSL
+  [x] 白名单字段 + 白名单运算符 + 纯布尔组合；无循环/无函数调用/无副作用/无 I/O。求值没有 eval
+  [x] 提案阶段静态校验（字段存在性 / 类型匹配 / 运算符适用性）
 
 Phase C · 分发与治理（触发条件：模块要跨客户/租户复用）
   [ ] JSON 包导入导出 + schema 校验 + 变更清单人工确认

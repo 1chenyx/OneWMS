@@ -36,6 +36,8 @@ export interface RegisteredField {
   sharing: FieldSharing;
   owner: string;
   visible: boolean;
+  /** 非空才有。空列不放这个属性，读模型与没有受众时相同。 */
+  visibleTo?: readonly ('viewer' | 'clerk' | 'admin' | 'owner')[];
   usedBy: string[];
   description?: string;
   createdAt: string;
@@ -64,6 +66,7 @@ interface FieldRow {
   sharing: string;
   owner: string;
   description: string | null;
+  visible_to: string | null;
   created_at: string;
 }
 
@@ -168,6 +171,31 @@ export class FieldRegistry {
       actor: by,
       type: 'registry.field.visibility_changed',
       payload: { entity, qualifiedKey, visible, by },
+    });
+    this.applyEvent(changed);
+  }
+
+  /** 追加受众。null 把投影列清回空，等于不按角色隐藏。不改 extData，也不改旧事件。 */
+  setAudience(
+    workspaceId: string,
+    by: string,
+    entity: string,
+    qualifiedKey: string,
+    visibleTo: readonly ('viewer' | 'clerk' | 'admin' | 'owner')[] | null,
+  ): void {
+    const field = this.getField(workspaceId, entity, qualifiedKey);
+    if (!field) throw new FieldNotFoundError(`字段不存在: ${entity}.${qualifiedKey}`);
+
+    const changed = this.oplog.append({
+      workspaceId,
+      actor: by,
+      type: 'registry.field.audience_changed',
+      payload: {
+        entity,
+        qualifiedKey,
+        visibleTo: visibleTo === null ? null : [...visibleTo],
+        by,
+      },
     });
     this.applyEvent(changed);
   }
@@ -289,6 +317,16 @@ export class FieldRegistry {
           .run(p.visible ? 1 : 0, ws, p.entity, p.qualifiedKey);
         return;
       }
+      case 'registry.field.audience_changed': {
+        const visibleTo = p.visibleTo;
+        this.db
+          .prepare(
+            `UPDATE field_registry SET visible_to = ?
+             WHERE workspace_id = ? AND entity = ? AND field_key = ?`,
+          )
+          .run(visibleTo == null ? null : JSON.stringify(visibleTo), ws, p.entity, p.qualifiedKey);
+        return;
+      }
       case 'registry.module.unregistered': {
         this.#applyUnregister(ws, p.moduleId as string);
         return;
@@ -392,9 +430,24 @@ export class FieldRegistry {
       sharing: row.sharing as FieldSharing,
       owner: row.owner,
       visible: row.visible === 1,
+      ...audienceOf(row.visible_to),
       usedBy,
       description: row.description ?? undefined,
       createdAt: row.created_at,
     };
+  }
+}
+
+const AUDIENCE = new Set(['viewer', 'clerk', 'admin', 'owner']);
+
+function audienceOf(raw: string | null | undefined): { visibleTo?: ('viewer' | 'clerk' | 'admin' | 'owner')[] } {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed) || parsed.length === 0) return {};
+    if (!parsed.every((item) => typeof item === 'string' && AUDIENCE.has(item))) return {};
+    return { visibleTo: parsed as ('viewer' | 'clerk' | 'admin' | 'owner')[] };
+  } catch {
+    return {};
   }
 }

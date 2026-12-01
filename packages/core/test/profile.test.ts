@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  AgentRoleError,
   OneCore,
   ProfileValidationError,
   ProposalStateError,
@@ -422,6 +423,53 @@ describe('AI 慢通道入口：profile.propose 工具', () => {
       ws.tools.invoke('profile.propose', { patch: [{ op: 'remove', path: '/schema/entities/sku/extensions/0' }] }, 'ai:test'),
     ).rejects.toThrow(/禁止删除字段/);
     expect(ws.events.count()).toBe(eventsBefore);
+    core.close();
+  });
+});
+
+describe('allowedRoles 只接受平台四档', () => {
+  function agentsPatch(agents: unknown[]): PatchOp[] {
+    return [
+      {
+        op: 'add',
+        path: '/modules/core.ai',
+        value: { enabled: true, settings: { agents } },
+      },
+    ];
+  }
+
+  function agent(id: string, allowedRoles?: unknown) {
+    return {
+      id,
+      name: id,
+      description: '',
+      systemPrompt: 's',
+      tools: [] as string[],
+      ...(allowedRoles === undefined ? {} : { allowedRoles }),
+    };
+  }
+
+  it('非法角色 id 在提议时拒绝，码 AGENT_ROLE；空数组和四档可以提议', () => {
+    const { core, ws } = setup();
+    for (const allowedRoles of [['role.keeper'], ['viewer', 'role.keeper'], 'owner', [1]] as unknown[]) {
+      expect(() => ws.profile.propose('user', agentsPatch([agent('secret', allowedRoles)]))).toThrow(AgentRoleError);
+    }
+    let caught: unknown;
+    try {
+      ws.profile.propose('user', agentsPatch([agent('secret', ['role.keeper'])]));
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toMatchObject({ code: 'AGENT_ROLE' });
+    expect((caught as Error).message).toContain('role.keeper');
+    expect(ws.profile.listPending()).toEqual([]);
+
+    const { proposalId } = ws.profile.propose('user', agentsPatch([
+      agent('plain'),
+      agent('open', []),
+      agent('all', ['viewer', 'clerk', 'admin', 'owner']),
+    ]));
+    expect(proposalId).toBeTruthy();
     core.close();
   });
 });

@@ -58,6 +58,7 @@ import {
   ScrapNotFoundError,
   WaveNotFoundError,
   withPickingLines,
+  redactEntityRecords,
 } from '@one/wms';
 import type { OrderDirection, PartnerKind, SkuRecord, WmsWorkspace } from '@one/wms';
 import type { AppContext } from '../context.js';
@@ -68,7 +69,7 @@ const LIST_PAGE_MAX = 200;
 
 function presentSkus(ws: WmsWorkspace, rows: readonly SkuRecord[]) {
   const packagingOn = ws.profile.getSnapshot().modules['module.packaging']?.enabled === true;
-  return withProductCode(ws, rows).map((row) => {
+  const presented = withProductCode(ws, rows).map((row) => {
     const gtins = ws.gtins
       .ofSku(row.id)
       .map((item) => ({ gtin: item.gtin, qtyPerCode: item.qtyPerCode }));
@@ -95,6 +96,7 @@ function presentSkus(ws: WmsWorkspace, rows: readonly SkuRecord[]) {
       ...(packLevels.length > 0 ? { packLevels } : {}),
     };
   });
+  return redactEntityRecords(ws, 'sku', presented);
 }
 
 function readListPage(
@@ -232,18 +234,18 @@ export function wmsRoutes(ctx: AppContext): Hono {
         includeArchived: c.req.query('includeArchived') === '1',
       };
       const page = readListPage(c.req.query('limit'), c.req.query('offset'));
-      if (!page) return c.json(listProducts(ctx.ws, matched));
+      if (!page) return c.json(redactEntityRecords(ctx.ws, 'product', listProducts(ctx.ws, matched)));
       const { rows, total } = ctx.ws.products.listMatchingPage({ ...matched, ...page });
       return c.json({
         total,
         ...page,
         hasMore: page.offset + rows.length < total,
-        rows: withSkuCount(ctx.ws, rows),
+        rows: redactEntityRecords(ctx.ws, 'product', withSkuCount(ctx.ws, rows)),
       });
     })
     .get('/products/:productCode', (c) => {
       ctx.ws.sync();
-      return c.json(getProduct(ctx.ws, c.req.param('productCode')));
+      return c.json(redactEntityRecords(ctx.ws, 'product', [getProduct(ctx.ws, c.req.param('productCode'))])[0]);
     })
     .post('/products', async (c) => {
       const body = await c.req.json();
@@ -400,9 +402,14 @@ export function wmsRoutes(ctx: AppContext): Hono {
         kind === 'supplier' || kind === 'customer' ? kind : undefined;
       const matched = { kind: kindFilter, q: q || undefined };
       const page = readListPage(c.req.query('limit'), c.req.query('offset'));
-      if (!page) return c.json(ctx.ws.partners.listMatching(matched));
+      if (!page) return c.json(redactEntityRecords(ctx.ws, 'partner', ctx.ws.partners.listMatching(matched)));
       const { rows, total } = ctx.ws.partners.listMatchingPage({ ...matched, ...page });
-      return c.json({ total, ...page, hasMore: page.offset + rows.length < total, rows });
+      return c.json({
+        total,
+        ...page,
+        hasMore: page.offset + rows.length < total,
+        rows: redactEntityRecords(ctx.ws, 'partner', rows),
+      });
     })
     .post('/partners', async (c) => {
       const body = await c.req.json();

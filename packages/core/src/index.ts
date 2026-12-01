@@ -73,7 +73,27 @@ export type { PatchAudience } from './profile/propose-scope.js';
 export { dedupeConfigState } from './profile/heal.js';
 export { validatePatch } from './profile/validate.js';
 export { buildImpactReport } from './profile/impact.js';
-export { evalWhenCondition } from './profile/when.js';
+export {
+  collectWhenFields,
+  describeWhenCondition,
+  evalWhenCondition,
+  setWhenFieldChecker,
+  whenFieldError,
+  whenIsComplement,
+  whenReferencesField,
+  whenSyntaxError,
+} from './profile/when.js';
+export type { WhenExpr, WhenInput } from './profile/when.js';
+export {
+  audienceVisibleToError,
+  currentPlatformRole,
+  isPlatformRole,
+  PLATFORM_ROLES,
+  preserveHiddenExtData,
+  redactExtData,
+  withPlatformRole,
+} from './profile/audience.js';
+export type { PlatformRole } from './profile/audience.js';
 export type {
   ConfigState,
   FieldExtension,
@@ -146,6 +166,7 @@ export {
   ModuleDependencyError,
   ModuleNotFoundError,
   ModuleValidationError,
+  AgentRoleError,
   PatchError,
   ProfileValidationError,
   ProposalNotFoundError,

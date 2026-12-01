@@ -1,5 +1,5 @@
 import type { Database as SqliteDatabase } from 'better-sqlite3';
-import { ProfileValidationError, StaleProposalError } from '../errors.js';
+import { AgentRoleError, ProfileValidationError, StaleProposalError } from '../errors.js';
 import type { EventEnvelope } from '../oplog/envelope.js';
 import type { OplogStore } from '../oplog/oplog-store.js';
 import type { FieldRegistry, RegisteredField } from '../registry/field-registry.js';
@@ -108,6 +108,7 @@ export class ProfileService {
         label: f.label,
         type: f.dataType,
         visible: f.visible,
+        ...(f.visibleTo ? { visibleTo: f.visibleTo } : {}),
         providedBy: f.owner,
       });
     }
@@ -119,6 +120,7 @@ export class ProfileService {
   /**
    * 提议（AI / 任何调用方）：校验三关 → 影响报告 → 登记 pending 提议。
    * 不落任何事件——「提议不是事实」。校验失败抛 ProfileValidationError（含完整问题清单）。
+   * allowedRoles 不是平台四档时抛 AgentRoleError（码 AGENT_ROLE），不生成提议。
    */
   propose(
     workspaceId: string,
@@ -129,7 +131,8 @@ export class ProfileService {
     const snapshot = this.getSnapshot(workspaceId);
     const { errors, warnings, candidate } = validatePatch(snapshot, patch);
     if (errors.length > 0) {
-      throw new ProfileValidationError(
+      throwProfileErrors(
+        errors,
         `配置 patch 校验未通过（${errors.length} 项）：\n` + errors.map((e) => `- ${e.message}`).join('\n'),
       );
     }
@@ -166,7 +169,7 @@ export class ProfileService {
     // 应用时刻重跑校验（双保险：此刻的护栏，理论上不会失败）
     const { errors } = validatePatch(snapshot, proposal.patch);
     if (errors.length > 0) {
-      throw new ProfileValidationError(`应用时刻校验未通过：\n` + errors.map((e) => `- ${e.message}`).join('\n'));
+      throwProfileErrors(errors, `应用时刻校验未通过：\n` + errors.map((e) => `- ${e.message}`).join('\n'));
     }
 
     // 轨道 A：/schema/** → 注册表命令（先于轨道 B，顺序固定）
@@ -175,7 +178,14 @@ export class ProfileService {
       if (seg[0] !== 'schema') continue;
       const entity = seg[2];
       if (op.op === 'add') {
-        const v = op.value as { key: string; label: string; type: ProfileSnapshot['schema']['entities'][string]['extensions'][number]['type']; providedBy: string; visible?: boolean };
+        const v = op.value as {
+          key: string;
+          label: string;
+          type: ProfileSnapshot['schema']['entities'][string]['extensions'][number]['type'];
+          providedBy: string;
+          visible?: boolean;
+          visibleTo?: readonly ('viewer' | 'clerk' | 'admin' | 'owner')[] | null;
+        };
         this.registry.provide(workspaceId, v.providedBy, {
           entity,
           key: v.key,
@@ -186,10 +196,22 @@ export class ProfileService {
         if (v.visible === false) {
           this.registry.setVisibility(workspaceId, by, entity, v.key, false);
         }
+        if (v.visibleTo) {
+          this.registry.setAudience(workspaceId, by, entity, v.key, v.visibleTo);
+        }
       } else if (op.op === 'replace') {
         const fields = this.registry.listFields(workspaceId, entity);
         const target = fields[Number(seg[4])];
-        if (target) {
+        if (!target) continue;
+        if (seg[5] === 'visibleTo') {
+          this.registry.setAudience(
+            workspaceId,
+            by,
+            entity,
+            target.qualifiedKey,
+            op.value as readonly ('viewer' | 'clerk' | 'admin' | 'owner')[] | null,
+          );
+        } else {
           this.registry.setVisibility(workspaceId, by, entity, target.qualifiedKey, op.value as boolean);
         }
       }
@@ -234,7 +256,8 @@ export class ProfileService {
     const snapshot = this.getSnapshot(workspaceId); // 入口追账
     const { errors } = validatePatch(snapshot, patch);
     if (errors.length > 0) {
-      throw new ProfileValidationError(
+      throwProfileErrors(
+        errors,
         `直接落账校验未通过（${errors.length} 项）：\n` + errors.map((e) => `- ${e.message}`).join('\n'),
       );
     }
@@ -331,8 +354,8 @@ export class ProfileService {
   }
 
   /**
-   * patch 涉及字段的现状指纹：replace 的目标字段现状（dataType/visible）
-   * + add 的目标键存在性。confirm 时重算对比——捕获 propose 与 confirm 之间
+   * patch 涉及字段的现状指纹：两种 replace 都记下 dataType、visible 和 visibleTo，
+   * add 只看目标键在不在。confirm 时重算对比——捕获 propose 与 confirm 之间
    * 的外部字段变更（版本链只覆盖 config 部分，字段走注册表事件流）。
    */
   #fieldFingerprint(workspaceId: string, patch: PatchOp[]): string {
@@ -342,11 +365,12 @@ export class ProfileService {
       if (seg[0] !== 'schema' || seg[1] !== 'entities' || seg[3] !== 'extensions') continue;
       const entity = seg[2];
 
-      if (op.op === 'replace' && seg.length === 6 && seg[5] === 'visible') {
+      if (op.op === 'replace' && seg.length === 6 && (seg[5] === 'visible' || seg[5] === 'visibleTo')) {
         const fields: RegisteredField[] = this.registry.listFields(workspaceId, entity);
         const target = fields[Number(seg[4])];
         if (target) {
-          entries.push(`touch:${target.entity}.${target.qualifiedKey}:${target.dataType}:${target.visible}`);
+          const audience = target.visibleTo ? JSON.stringify(target.visibleTo) : '';
+          entries.push(`touch:${target.entity}.${target.qualifiedKey}:${target.dataType}:${target.visible}:${audience}`);
         }
       } else if (op.op === 'add') {
         const key = (op.value as { key?: string }).key;
@@ -392,4 +416,13 @@ export class ProfileService {
       )
       .run(workspaceId, version, JSON.stringify(state.workflows), JSON.stringify(state.modules), JSON.stringify(state.roles));
   }
+}
+
+/** 角色 id 非法单独用 AGENT_ROLE。其它校验失败仍是 PROFILE_VALIDATION。 */
+function throwProfileErrors(errors: { code: string; message: string }[], profileMessage: string): void {
+  if (errors.length === 0) return;
+  if (errors.every((error) => error.code === 'AGENT_ROLE')) {
+    throw new AgentRoleError(errors.map((error) => error.message).join('\n'));
+  }
+  throw new ProfileValidationError(profileMessage);
 }

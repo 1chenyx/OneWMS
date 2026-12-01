@@ -9,6 +9,7 @@
 // manifest-types 反向 type-import 本文件的 ProfileFieldType/WorkflowEffect。
 // 两边都是 import type（编译期擦除），运行时不存在依赖环——不要改成值导入。
 import type { ModuleManifest } from '../modules/manifest-types.js';
+import type { WhenExpr } from './when.js';
 
 /** 扩展字段的数据类型（与注册表 FieldDataType 结构一致，独立声明以保持层间独立） */
 export type ProfileFieldType = 'string' | 'number' | 'boolean' | 'date' | 'json';
@@ -21,6 +22,11 @@ export interface FieldExtension {
   type: ProfileFieldType;
   /** 软删除语义：false = 隐藏，数据永不物理删除 */
   visible: boolean;
+  /**
+   * 四档平台角色里谁能在读模型里看见这个扩展字段。
+   * 缺省不按角色隐藏。空列不放这个属性。
+   */
+  visibleTo?: readonly ('viewer' | 'clerk' | 'admin' | 'owner')[];
   /** 创建者（owner），如 'core' 或 'module.expiry' */
   providedBy: string;
 }
@@ -30,7 +36,7 @@ export interface ProfileSchema {
   entities: Record<string, { extensions: FieldExtension[] }>;
 }
 
-/** §5.3 流程层：状态 + 转移（when 条件只允许引用模块开关，取值域可静态证明） */
+/** §5.3 流程层：状态 + 转移（when 是旧的模块开关字符串，或封闭的 JSON 条件树） */
 export interface WorkflowState {
   id: string;
   label: string;
@@ -47,8 +53,8 @@ export type WorkflowEffect = 'increase' | 'decrease' | 'check' | 'none';
 export interface WorkflowTransition {
   from: string;
   to: string;
-  /** v1 只认 `module.{id}.enabled` / `!module.{id}.enabled`（§5.3 表达式口子） */
-  when?: string;
+  /** 旧字符串仍是 module.{id}.enabled。新条件是 WhenExpr，不能用 eval。 */
+  when?: string | WhenExpr;
   /** 本转移的库存效应；缺省 = 不覆盖领域约定 */
   effect?: WorkflowEffect;
   /** 贡献该转移的模块。卸载时按此摘除，即使两端状态不属于该模块 */

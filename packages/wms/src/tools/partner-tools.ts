@@ -4,6 +4,7 @@ import { WMS_EVENT_TYPES } from '../events/catalog.js';
 import { PartnerAlreadyExistsError, PartnerNotFoundError } from '../errors.js';
 import { allocateCode } from '../numbering/allocate.js';
 import { def, type WorkspaceResolver } from './tool-def.js';
+import { mergeEntityExt, redactEntityRecords } from '../state/ext-audience.js';
 
 /**
  * 往来单位工具（M21）——供应商/客户统一实体。
@@ -112,7 +113,7 @@ export function createPartnerTools(resolveWorkspace: WorkspaceResolver): ToolDef
         phone: params.phone,
         address: params.address,
         note: params.note,
-        extData: params.extData,
+        extData: params.extData === undefined ? undefined : mergeEntityExt(ws, 'partner', partner.extData, params.extData),
       });
       ws.sync();
       return { partnerId: partner.id, partnerCode: partner.partnerCode, name: params.name ?? partner.name };
@@ -138,7 +139,7 @@ export function createPartnerTools(resolveWorkspace: WorkspaceResolver): ToolDef
     handler: (params, ctx) => {
       const ws = resolveWorkspace(ctx.workspaceId);
       ws.sync();
-      return { partners: ws.partners.list(params.kind) };
+      return { partners: redactEntityRecords(ws, 'partner', ws.partners.list(params.kind)) };
     },
   };
 

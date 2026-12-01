@@ -11,12 +11,14 @@ import {
   Modal,
   Popconfirm,
   Popover,
+  Select,
   Switch,
   Tag,
   Tooltip,
 } from 'antd';
 import { api, ApiError } from '../api/client';
 import type { AgentDef } from '../api/client';
+import { roleLabel } from '../lib/connection';
 import AgentApplyConfirm from '../components/AgentApplyConfirm';
 import PageHeader from '../components/PageHeader';
 import {
@@ -53,6 +55,8 @@ interface Draft {
 function emptyDef(): AgentDef {
   return { id: '', name: '', description: '', systemPrompt: '', tools: [] };
 }
+
+const PLATFORM_ROLES = ['viewer', 'clerk', 'admin', 'owner'] as const;
 
 const PAGE_HINT =
   '左边选助手，右边点一块业务来改它能做什么。保存后在本页确认，才会生效。清单清空再保存，会恢复内置的通用、只读、配置。';
@@ -277,7 +281,13 @@ const PAGE_STYLE = `
   color: rgba(0, 0, 0, 0.45);
   font-size: 12px;
 }
-.agents-more { width: 280px; display: flex; flex-direction: column; gap: 10px; }
+.agents-more { width: 320px; display: flex; flex-direction: column; gap: 10px; }
+.agents-role-note {
+  margin: 6px 0 0;
+  color: rgba(0, 0, 0, 0.45);
+  font-size: 12px;
+  line-height: 1.5;
+}
 .agents-persona { width: 420px; }
 .agents-hint {
   display: inline-flex;
@@ -788,8 +798,22 @@ export default function AgentsPage() {
                       />
                     </div>
                     <div>
-                      <FieldLabel label="按角色分配" hint="还没有角色，这里先不能填。" />
-                      <Input disabled placeholder="引入角色后开放" />
+                      <FieldLabel label="谁可以选用" hint="不选等于不额外限制。只能选平台的只读、作业员、管理员、所有者。" />
+                      <Select
+                        mode="multiple"
+                        allowClear
+                        virtual={false}
+                        aria-label="谁可以选用"
+                        placeholder="不限制"
+                        style={{ width: '100%' }}
+                        value={active.def.allowedRoles ?? []}
+                        options={PLATFORM_ROLES.map((role) => ({ value: role, label: roleLabel(role) }))}
+                        getPopupContainer={(node) => node.parentElement ?? document.body}
+                        onChange={(roles) => patchActive({ allowedRoles: roles.length > 0 ? roles : undefined })}
+                      />
+                      <p className="agents-role-note">
+                        这是谁可以选用这个助手，不是给他额外权限。本机模式会保存这份名单，但不会按它过滤。
+                      </p>
                     </div>
                   </div>
                 }

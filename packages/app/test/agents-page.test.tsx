@@ -232,6 +232,27 @@ describe('草稿保存', () => {
     expect(screen.getByRole('textbox', { name: '展示名' })).toHaveValue('通用助手甲');
   });
 
+  it('谁可以选用是四档多选，保存仍走现有提议', async () => {
+    proposeMock.mockResolvedValueOnce({ proposalId: 'p-roles' });
+    const user = userEvent.setup();
+    await renderPage();
+
+    await user.click(screen.getByRole('button', { name: '更多' }));
+    expect(screen.queryByPlaceholderText('引入角色后开放')).not.toBeInTheDocument();
+    expect(screen.getByText(/不是给他额外权限/)).toBeInTheDocument();
+    expect(screen.getByText(/本机模式会保存这份名单，但不会按它过滤/)).toBeInTheDocument();
+
+    await user.click(screen.getByRole('combobox', { name: '谁可以选用' }));
+    await user.click(await screen.findByRole('option', { name: '所有者' }));
+    await user.keyboard('{Escape}');
+    await user.click(screen.getByRole('button', { name: /保存（生成提议）/ }));
+
+    expect(proposeMock).toHaveBeenCalledWith(
+      expect.arrayContaining([expect.objectContaining({ id: 'general', allowedRoles: ['owner'] })]),
+      '更新 AI 助手定义',
+    );
+  });
+
   it('删除要确认，确认后只改本地清单', async () => {
     const user = userEvent.setup();
     await renderPage();

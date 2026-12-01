@@ -4,10 +4,12 @@ import { WmsDomain } from '@one/wms';
 import {
   AGENT_CATALOG_REVISION,
   AI_MODULE_ID,
+  agentsVisibleToActor,
   aiModuleManifest,
   builtinAgentDefs,
   createAgentFromDef,
   readAgentDefs,
+  type AgentDefinition,
   type LlmProvider,
 } from '../src/index.js';
 
@@ -226,6 +228,62 @@ describe('readAgentDefs：配置面 / 兜底', () => {
     )) as { proposalId: string };
     ws.profile.confirm(proposed.proposalId, 'user:test');
     expect(readAgentDefs(ws).map((def) => def.id)).toEqual(['general', 'readonly', 'config']);
+  });
+
+  it('allowedRoles 随配置透传，空数组读出来不加限制', async () => {
+    ws.modules.install(aiModuleManifest(), { actor: `module:${AI_MODULE_ID}@local` });
+    const custom = [
+      {
+        id: 'secret',
+        name: '所有者助手',
+        description: '',
+        systemPrompt: '只给所有者。',
+        tools: ['wms.inventory.query'],
+        allowedRoles: ['owner'],
+      },
+      {
+        id: 'open',
+        name: '开放',
+        description: '',
+        systemPrompt: '谁都能用。',
+        tools: [] as string[],
+        allowedRoles: [] as string[],
+      },
+    ];
+    const proposed = (await ws.tools.invoke(
+      'profile.propose',
+      {
+        patch: [
+          { op: 'replace', path: `/modules/${AI_MODULE_ID}/settings/agents`, value: custom },
+          { op: 'add', path: `/modules/${AI_MODULE_ID}/settings/agentCatalogRevision`, value: AGENT_CATALOG_REVISION },
+        ],
+      },
+      'user:test',
+    )) as { proposalId: string };
+    ws.profile.confirm(proposed.proposalId, 'user:test');
+    const defs = readAgentDefs(ws);
+    expect(defs.map((def) => def.id)).toEqual(['secret', 'open']);
+    expect(defs[0]?.allowedRoles).toEqual(['owner']);
+    expect(defs[1]?.allowedRoles).toBeUndefined();
+  });
+});
+
+describe('agentsVisibleToActor', () => {
+  const defs: AgentDefinition[] = [
+    { id: 'open', name: '开放', description: '', systemPrompt: 's', tools: [] },
+    { id: 'blank', name: '空', description: '', systemPrompt: 's', tools: [], allowedRoles: [] },
+    { id: 'secret', name: '所有者', description: '', systemPrompt: 's', tools: ['wms.sku.create'], allowedRoles: ['owner'] },
+    { id: 'floor', name: '现场', description: '', systemPrompt: 's', tools: ['wms.sku.create'], allowedRoles: ['viewer', 'clerk'] },
+  ];
+
+  it('旗标关闭不滤；admin / owner 全量；viewer / clerk 按名单', () => {
+    const ids = (platformTrusted: boolean, role: string) =>
+      agentsVisibleToActor(defs, { platformTrusted, role }).map((def) => def.id);
+    expect(ids(false, 'viewer')).toEqual(['open', 'blank', 'secret', 'floor']);
+    expect(ids(true, 'admin')).toEqual(['open', 'blank', 'secret', 'floor']);
+    expect(ids(true, 'owner')).toEqual(['open', 'blank', 'secret', 'floor']);
+    expect(ids(true, 'viewer')).toEqual(['open', 'blank', 'floor']);
+    expect(ids(true, 'clerk')).toEqual(['open', 'blank', 'floor']);
   });
 });
 

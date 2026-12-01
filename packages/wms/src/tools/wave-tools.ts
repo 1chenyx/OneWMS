@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { evalWhenCondition, type ToolDefinition } from '@one/core';
+import { evalWhenCondition, type ToolDefinition, type WhenInput } from '@one/core';
+import { effectsMatch, orderWhenBag, wavedToPickingEffects } from '../state/order-when.js';
 import type { WmsWorkspace } from '../wms.js';
 import { WMS_EVENT_TYPES } from '../events/catalog.js';
 import {
@@ -15,6 +16,7 @@ import {
   WaveOrderStateError,
   WaveOrderTakenError,
   WavePickUnavailableError,
+  WaveEffectSplitError,
   PickingNoOrdersError,
   WorkflowNotFoundError,
 } from '../errors.js';
@@ -125,10 +127,19 @@ export function createWaveTools(resolveWorkspace: WorkspaceResolver): ToolDefini
       const snapshot = ws.profile.getSnapshot();
       const workflow = snapshot.workflows[WORKFLOW_BY_DIRECTION.out];
       if (!workflow) throw new WorkflowNotFoundError('out');
-      const active = workflow.transitions.filter((edge) => evalWhenCondition(edge.when, snapshot.modules));
-      for (const order of orders) assertTransition(active, 'out', order.state, 'picking');
-      const edge = active.find((item) => item.from === 'waved' && item.to === 'picking');
-      const resolved = resolveTransitionEffect('out', 'picking', edge?.effect, readWmsSettings(ws));
+      for (const order of orders) {
+        const active = workflow.transitions.filter((edge) =>
+          evalWhenCondition(edge.when, snapshot.modules, orderWhenBag(order)),
+        );
+        assertTransition(active, 'out', order.state, 'picking');
+      }
+      const effects = wavedToPickingEffects(
+        workflow.transitions,
+        orders.map((order) => orderWhenBag(order)),
+        (when, fields) => evalWhenCondition(when as WhenInput | undefined, snapshot.modules, fields),
+      );
+      if (!effectsMatch(effects)) throw new WaveEffectSplitError(wave.waveNo);
+      const resolved = resolveTransitionEffect('out', 'picking', effects[0], readWmsSettings(ws));
       const demand: OutboundBucketLine[] = [];
       for (const order of orders) {
         for (const line of ws.orders.lines(order.id)) {

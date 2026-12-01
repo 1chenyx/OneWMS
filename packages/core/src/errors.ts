@@ -69,6 +69,13 @@ export class ProfileValidationError extends CoreError {
   }
 }
 
+/** 助手 allowedRoles 含有平台四档以外的 id。只拒绝选用，不授予权限。 */
+export class AgentRoleError extends CoreError {
+  constructor(message: string) {
+    super('AGENT_ROLE', message);
+  }
+}
+
 /** 提议不存在（或不属于该工作区） */
 export class ProposalNotFoundError extends CoreError {
   constructor(message: string) {

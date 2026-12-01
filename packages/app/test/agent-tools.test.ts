@@ -227,6 +227,9 @@ describe('助手改动说明', () => {
     expect(agentChangeLines(before, [base({ description: '只查库存' })], catalog)).toEqual([
       '「通用助手」的说明或人设有改动',
     ]);
+    expect(agentChangeLines(before, [base({ allowedRoles: ['owner'] })], catalog)).toEqual([
+      '「通用助手」改为只有所有者可以选用',
+    ]);
   });
 });
 

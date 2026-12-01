@@ -4,6 +4,7 @@ import { Alert, App as AntApp, Button, Card, Dropdown, Input, InputNumber, Table
 import type { ColumnsType } from 'antd/es/table';
 import type { ProfileSnapshot } from '@one/core';
 import { evalWhenCondition } from '@one/core/when';
+import { orderWhenBag } from '@one/wms/order-when';
 import { useAcceptConflict, useDismissConflict, useOrderConflicts, useOrders, useProfileSnapshot, useTransitionOrder } from '../api/hooks';
 import { ApiError } from '../api/client';
 import type { Order } from '../api/client';
@@ -284,7 +285,7 @@ export default function OrdersPage({ direction }: { direction: 'in' | 'out' }) {
       key: 'actions',
       width: 260,
       render: (_, r) => {
-        const nexts = nextStates(snapshot.data, r.direction, r.state);
+        const nexts = nextStates(snapshot.data, r);
         const moduleOn = (id: string) => snapshot.data?.modules[id]?.enabled === true;
         const putawayOn = moduleOn('module.putaway');
         const pickingOn = moduleOn('module.picking');
@@ -585,7 +586,7 @@ export default function OrdersPage({ direction }: { direction: 'in' | 'out' }) {
         }}
         stateLabel={(state, direction) => stateLabel(snapshot.data, state, direction)}
         onPrint={(order) => session.printNow([order])}
-        canCancel={detailOrder ? nextStates(snapshot.data, detailOrder.direction, detailOrder.state).includes('canceled') : false}
+        canCancel={detailOrder ? nextStates(snapshot.data, detailOrder).includes('canceled') : false}
         onCancelOrder={detailOrder ? () => askCancel(detailOrder) : undefined}
       />
       <PrintRoot
@@ -626,7 +627,7 @@ function stateLabel(snapshot: ProfileSnapshot | undefined, state: string, direct
 function cancelExplain(snapshot: ProfileSnapshot | undefined, order: Order): string {
   const wf = snapshot?.workflows[WORKFLOW_BY_DIRECTION[order.direction]];
   const edge = wf?.transitions.find(
-    (t) => t.from === order.state && t.to === 'canceled' && evalWhenCondition(t.when, snapshot?.modules ?? {}),
+    (t) => t.from === order.state && t.to === 'canceled' && evalWhenCondition(t.when, snapshot?.modules ?? {}, orderWhenBag(order)),
   );
   const keep = '单据会留在列表里，状态改为已取消，单号不回收。';
   if (edge?.effect === 'decrease') return `${keep}已经入账的数量会从库存扣回。`;
@@ -669,13 +670,14 @@ function settingState(snapshot: ProfileSnapshot, key: string, fallback: string):
 }
 
 /** 候选目标状态（去重）：when 与 @one/core/when 同一实现，停用模块即不展示其转移 */
-function nextStates(snapshot: ProfileSnapshot | undefined, direction: Order['direction'], state: string): string[] {
-  const wf = snapshot?.workflows[WORKFLOW_BY_DIRECTION[direction]];
+function nextStates(snapshot: ProfileSnapshot | undefined, order: Order): string[] {
+  const wf = snapshot?.workflows[WORKFLOW_BY_DIRECTION[order.direction]];
   if (!wf) return [];
+  const bag = orderWhenBag(order);
   return [
     ...new Set(
       wf.transitions
-        .filter((t) => t.from === state && evalWhenCondition(t.when, snapshot?.modules ?? {}))
+        .filter((t) => t.from === order.state && evalWhenCondition(t.when, snapshot?.modules ?? {}, bag))
         .map((t) => t.to),
     ),
   ];

@@ -9,8 +9,10 @@ import {
   type ProfileView,
   type ToolsView,
   type DynView,
+  setWhenFieldChecker,
   type WorkspaceFacade,
 } from '@one/core';
+import { ORDER_WHEN_FIELDS } from './state/order-when.js';
 import { migrateWms } from './db/migrations.js';
 import { SkuView } from './views/sku-view.js';
 import { ProductView } from './views/product-view.js';
@@ -86,6 +88,17 @@ import { createPackagingTools } from './tools/packaging-tools.js';
  *  3. 从工具定义派生 core.wms manifest 并注册进进程目录（M6：声明面与事实面零重复）。
  * 领域包只经 @one/core 的公共 API + 领域装配口（exposeDb/exposeToolBus/exposeModuleRegistry）触碰内核。
  */
+
+/** 入库和出库只接受单据头字段。其它流程只做语法校验。 */
+function registerOrderWhenChecker(): void {
+  const allowed = new Set<string>(ORDER_WHEN_FIELDS);
+  setWhenFieldChecker((workflowId, fields) => {
+    if (workflowId !== 'inbound' && workflowId !== 'outbound') return undefined;
+    const bad = fields.find((field) => !allowed.has(field));
+    return bad ? `字段 ${bad} 不在单据头` : undefined;
+  });
+}
+
 export class WmsDomain {
   readonly #core: OneCore;
   readonly #db: Database.Database;
@@ -118,6 +131,7 @@ export class WmsDomain {
   readonly #cache = new Map<string, WmsWorkspace>();
 
   private constructor(core: OneCore) {
+    registerOrderWhenChecker();
     this.#core = core;
     this.#db = core.exposeDb();
     migrateWms(this.#db);

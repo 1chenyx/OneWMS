@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { evalWhenCondition, type ToolDefinition } from '@one/core';
+import { evalWhenCondition, whenReferencesField, type ToolDefinition, type WhenInput } from '@one/core';
+import { orderWhenBag, pickingCloseTarget } from '../state/order-when.js';
 import type { WmsWorkspace } from '../wms.js';
 import { DEFAULT_BATCH_NO, WMS_EVENT_TYPES, type PickingLinePayload } from '../events/catalog.js';
 import {
@@ -7,6 +8,7 @@ import {
   LpnPickError,
   OrderNotFoundError,
   PickingExistsError,
+  PickingCloseSplitError,
   PickingIncompleteError,
   PickingLineNotFoundError,
   PickingNoOrdersError,
@@ -48,7 +50,6 @@ import {
 } from '../state/inventory-policy.js';
 import {
   assertTransition,
-  canTransition,
   WORKFLOW_BY_DIRECTION,
 } from '../state/order-state-machine.js';
 import type { PickingLineRecord } from '../views/picking-view.js';
@@ -372,14 +373,9 @@ export function createPickingTools(resolveWorkspace: WorkspaceResolver): ToolDef
 
       const workflow = snapshot.workflows[WORKFLOW_BY_DIRECTION.out];
       if (!workflow) throw new WorkflowNotFoundError('out');
-      const activeTransitions = workflow.transitions.filter((t) =>
-        evalWhenCondition(t.when, snapshot.modules),
-      );
       const ordersById = new Map<string, NonNullable<ReturnType<typeof ws.orders.byId>>>();
       const outbound: { skuId: string; locationId: string; batchNo: string; quantity: number; lpnCovered?: number }[] = [];
       const bucketsByLine = new Map<string, { locationId: string; batchNo: string; quantity: number }[]>();
-      // 拣货开着时关单进入已拣货；边被拿掉或模块停用后，仍停在拣货中的单直接发货。
-      const toState = canTransition(activeTransitions, 'picking', 'picked') ? 'picked' : 'shipped';
       for (const line of lines) {
         let order = ordersById.get(line.orderId);
         if (!order) {
@@ -387,7 +383,6 @@ export function createPickingTools(resolveWorkspace: WorkspaceResolver): ToolDef
           if (!found) throw new OrderNotFoundError(line.orderNo);
           order = found;
           ordersById.set(line.orderId, order);
-          assertTransition(activeTransitions, 'out', order.state, toState);
         }
         const buckets = pickedBuckets(ws, line);
         bucketsByLine.set(line.id, buckets);
@@ -402,6 +397,23 @@ export function createPickingTools(resolveWorkspace: WorkspaceResolver): ToolDef
             lpnCovered: coveredQty(live, bucket.locationId, bucket.batchNo),
           });
         }
+      }
+      const orders = [...ordersById.values()];
+      const fieldSensitive = workflow.transitions.some((edge) => whenReferencesField(edge.when));
+      const plan = pickingCloseTarget(
+        workflow.transitions,
+        orders.map((order) => orderWhenBag(order)),
+        (when, fields) => evalWhenCondition(when as WhenInput | undefined, snapshot.modules, fields),
+        whenReferencesField,
+      );
+      // 目标不一致时不写事件，也不把一张拣货单拆成一半已拣货、一半已发货。
+      if (plan.split) throw new PickingCloseSplitError(params.pickingNo);
+      const toState = plan.toState;
+      for (const order of orders) {
+        const active = workflow.transitions.filter((edge) =>
+          evalWhenCondition(edge.when, snapshot.modules, fieldSensitive ? orderWhenBag(order) : {}),
+        );
+        assertTransition(active, 'out', order.state, toState);
       }
       // 序列号先对单据上的库位批次。错桶即使没货，也要说明必须从指定桶拣出，而不是先报库存不足。
       // 已经按托确认的序列号允许从托上出。

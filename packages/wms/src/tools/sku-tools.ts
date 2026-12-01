@@ -14,6 +14,7 @@ import {
   normalizePackages,
   resolveVariantAttachment,
 } from './tool-guards.js';
+import { mergeEntityExt } from '../state/ext-audience.js';
 
 /** 包装单位数组的参数声明（create/update 共用；独立 const 避开内联字面量的 excess check） */
 const packagesSchema = {
@@ -305,7 +306,7 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
                   : {}),
             }
           : {}),
-        extData: params.extData,
+        extData: params.extData === undefined ? undefined : mergeEntityExt(ws, 'sku', sku.extData, params.extData),
       });
       ws.sync();
       return {

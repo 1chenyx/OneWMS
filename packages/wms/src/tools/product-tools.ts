@@ -10,6 +10,7 @@ import {
 import { allocateCode } from '../numbering/allocate.js';
 import { def, type WorkspaceResolver } from './tool-def.js';
 import { normalizePackages, normalizeSpecDims } from './tool-guards.js';
+import { mergeEntityExt, redactEntityRecords } from '../state/ext-audience.js';
 
 /**
  * 商品工具（多规格 SPU 层）——SKU 的上一级归组。
@@ -159,7 +160,7 @@ export function createProductTools(resolveWorkspace: WorkspaceResolver): ToolDef
         specDims,
         unit,
         packages: params.packages === undefined ? undefined : packages,
-        extData: params.extData,
+        extData: params.extData === undefined ? undefined : mergeEntityExt(ws, 'product', product.extData, params.extData),
       });
       ws.sync();
       return {
@@ -253,7 +254,9 @@ export function createProductTools(resolveWorkspace: WorkspaceResolver): ToolDef
     handler: (params, ctx) => {
       const ws = resolveWorkspace(ctx.workspaceId);
       ws.sync();
-      return { products: ws.products.listMatching({ q: params.q, includeArchived: params.includeArchived }) };
+      return {
+        products: redactEntityRecords(ws, 'product', ws.products.listMatching({ q: params.q, includeArchived: params.includeArchived })),
+      };
     },
   };
 

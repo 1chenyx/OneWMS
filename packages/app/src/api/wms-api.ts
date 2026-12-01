@@ -107,6 +107,10 @@ export interface Order {
   replenishment?: boolean;
   /** 质检结果。没有表示还没质检 */
   qcResult?: 'pass' | 'concession' | 'fail' | null;
+  /** 写了批次的出库行：建议或锁定。没有则字段条件不成立 */
+  batchConstraint?: 'prefer' | 'lock' | null;
+  /** 写了库位的出库行：建议或锁定。没有则字段条件不成立 */
+  locationConstraint?: 'prefer' | 'lock' | null;
   /** 质检说明 */
   qcNote?: string | null;
   /** 承运商。没有运单，或运单没挂承运商时不出现 */

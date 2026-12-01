@@ -29,6 +29,7 @@ export {
   AGENT_CATALOG_REVISION,
   AI_MODULE_ID,
   agentToolCatalog,
+  agentsVisibleToActor,
   aiModuleManifest,
   builtinAgentDefs,
   readAgentDefs,

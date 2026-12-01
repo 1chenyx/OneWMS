@@ -12,7 +12,7 @@ import { DataVersionError } from '../errors.js';
  *  - tool_idempotency —— 写工具幂等键 → 首次结果缓存（调用层去重，非投影）；
  *  - meta —— 节点身份等运行时元数据。
  */
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 /**
  * 本代码还能打开的最低表结构版本（读旧写新的下界）。
@@ -94,9 +94,20 @@ export function migrate(db: SqliteDatabase): void {
         sharing      TEXT NOT NULL DEFAULT 'private',
         owner        TEXT NOT NULL,
         description  TEXT,
+        visible_to   TEXT,
         created_at   TEXT NOT NULL,
         PRIMARY KEY (workspace_id, entity, field_key)
       );
+    `);
+
+    // ── v7：字段受众（可空）。老库 CREATE IF NOT EXISTS 不会补列 → 显式 guarded ALTER。
+    //    写 user_version 之前做。不升版本的话，已经是 v6 的库会在上面直接返回。
+    const fieldCols = db.prepare(`PRAGMA table_info(field_registry)`).all() as { name: string }[];
+    if (!fieldCols.some((c) => c.name === 'visible_to')) {
+      db.exec(`ALTER TABLE field_registry ADD COLUMN visible_to TEXT`);
+    }
+
+    db.exec(`
       CREATE TABLE IF NOT EXISTS field_usage (
         workspace_id TEXT NOT NULL,
         entity       TEXT NOT NULL,

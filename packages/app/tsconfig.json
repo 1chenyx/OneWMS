@@ -17,6 +17,7 @@
       "@one/wms/numbering": ["../wms/src/numbering/pattern.ts"],
       "@one/wms/zone-kinds": ["../wms/src/zone-kinds.ts"],
       "@one/wms/order-edit-policy": ["../wms/src/state/order-edit-policy.ts"],
+      "@one/wms/order-when": ["../wms/src/state/order-when.ts"],
       "@one/wms/page": ["../wms/src/queries/page.ts"],
       "@one/core/when": ["../core/src/profile/when.ts"],
       "@one/core": ["../core/src/index.ts"]

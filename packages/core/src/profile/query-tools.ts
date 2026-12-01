@@ -5,7 +5,7 @@ import type { ModuleRegistry } from '../modules/module-registry.js';
 import type { ManifestRecord, ModuleManifest } from '../modules/manifest-types.js';
 import type { ProfileService } from './profile-service.js';
 import type { ProfileSnapshot, WorkflowDef, WorkflowEffect } from './profile-types.js';
-import { describeWhenCondition, evalWhenCondition } from './when.js';
+import { describeWhenCondition, evalWhenCondition, whenReferencesField } from './when.js';
 
 /**
  * 项目实况查询（只读）。
@@ -98,7 +98,7 @@ export function createProfileQueryTools(
     description:
       '查询流程现在怎么走，以及哪几步会因功能停用而关掉。' +
       '不传 workflowId 返回全部流程；传入可填 id 或中文（入库、出库、inbound）。' +
-      'active 为 true 表示按当前模块开关这条转移现在走得通。' +
+      'active 为 true 表示按当前模块开关这条转移现在走得通。这里没有单据，字段条件算作不生效。' +
       '改流程用 profile.propose 改 /workflows/{id}。' +
       READ_ONLY,
     permission: 'read',
@@ -222,7 +222,9 @@ function presentWorkflow(
       to: transition.to,
       toLabel: labelOf.get(transition.to) ?? transition.to,
       when: transition.when ?? null,
-      whenLabel: describeWhenCondition(transition.when, nameOf),
+      whenLabel:
+        describeWhenCondition(transition.when, nameOf) +
+        (whenReferencesField(transition.when) ? '（没有单据时字段条件不生效）' : ''),
       active: evalWhenCondition(transition.when, snapshot.modules),
       effect: transition.effect ?? null,
       effectLabel: effectLabel(transition.effect),

@@ -36,6 +36,16 @@ export class FieldsView {
     this.registry.setVisibility(this.workspaceId, by, entity, qualifiedKey, visible);
   }
 
+  /** 追加受众。null 清除，读模型回到不按角色隐藏。 */
+  setAudience(
+    by: string,
+    entity: string,
+    qualifiedKey: string,
+    visibleTo: readonly ('viewer' | 'clerk' | 'admin' | 'owner')[] | null,
+  ): void {
+    this.registry.setAudience(this.workspaceId, by, entity, qualifiedKey, visibleTo);
+  }
+
   /** 卸载模块（所有权移交 / 软删除语义见 §7.2） */
   unregisterModule(moduleId: string) {
     return this.registry.unregisterModule(this.workspaceId, moduleId);
