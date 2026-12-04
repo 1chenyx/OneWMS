@@ -283,6 +283,7 @@ vi.mock('../src/api/hooks', () => ({
   useAcceptConflict: () => ({ mutate: acceptConflictMock, mutateAsync: vi.fn(), isPending: false }),
   useDismissConflict: () => ({ mutate: dismissConflictMock, mutateAsync: vi.fn(), isPending: false }),
   useLocations: () => ({ isLoading: false, data: [] }),
+  useOwners: () => ({ isLoading: false, data: [] }),
   useInventoryBuckets: () => ({ isLoading: false, data: [] }),
   useInventory: () => ({
     isLoading: false,
@@ -961,10 +962,13 @@ describe('InventoryPage：清单与调整', () => {
     expect(screen.getByText('可用量')).toBeInTheDocument();
     expect(screen.queryByText('按仓库')).not.toBeInTheDocument();
 
+    expect(screen.getByText('每个库位上有哪些货')).toBeInTheDocument();
     await user.click(screen.getByText('按库位'));
     expect(screen.queryByText('可用量')).not.toBeInTheDocument();
     expect(screen.queryByText('只看低库存')).not.toBeInTheDocument();
+    expect(screen.queryByText('库位名称')).not.toBeInTheDocument();
     expect(screen.getByText('A-01')).toBeInTheDocument();
+    expect(screen.getByText('一号架')).toBeInTheDocument();
     expect(screen.getByText('12 个')).toBeInTheDocument();
     expect(within(screen.getByText('A-1').closest('tr')!).queryByRole('button', { name: '调整' })).not.toBeInTheDocument();
 

@@ -181,6 +181,11 @@ export interface ModuleManifest {
   name: string;
   /** 一等公民：AI 组装的匹配逻辑 = 用户自然语言 ↔ description（§6.3） */
   description: string;
+  /**
+   * 打开和关掉之后，单据和作业具体怎么走。
+   * 影响报告写进确认界面，配置助手按原文转述。
+   */
+  toggleEffect?: { on: string; off: string };
   version: string;
   /** 最低内核版本（semver，安装期硬校验） */
   minCoreVersion?: string;

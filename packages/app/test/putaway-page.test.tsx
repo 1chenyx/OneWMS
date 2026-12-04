@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { render, screen, cleanup } from '@testing-library/react';
+import { render, screen, cleanup, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { App as AntApp, ConfigProvider } from 'antd';
@@ -38,16 +38,45 @@ const orders = [
 ];
 
 let putawayEnabled = true;
+let directed = false;
+const putawayMock = vi.fn();
 
 vi.mock('../src/api/hooks', () => ({
   useProfileSnapshot: () => ({
     isLoading: false,
     data: {
-      modules: { 'module.putaway': { enabled: putawayEnabled, version: '0.1.0' } },
+      modules: {
+        'module.putaway': {
+          enabled: putawayEnabled,
+          version: '0.1.0',
+          settings: directed ? { directed: true } : {},
+        },
+      },
     },
   }),
   useOrders: () => ({ isLoading: false, data: orders }),
-  usePutawayOrder: () => ({ mutateAsync: vi.fn(), isPending: false }),
+  usePutawayOrder: () => ({ mutateAsync: putawayMock, isPending: false }),
+  usePutawayPlan: () => ({
+    isLoading: false,
+    isError: false,
+    error: null,
+    data: directed
+      ? {
+          orderNo: 'IN-WAIT',
+          directed: true,
+          suggestions: [
+            {
+              skuCode: 'A-1',
+              fromLocationCode: 'STAGE',
+              batchNo: 'DEFAULT',
+              toLocationCode: 'A-01',
+              quantity: 4,
+              rule: 'fixed',
+            },
+          ],
+        }
+      : { orderNo: 'IN-WAIT', directed: false, suggestions: [] },
+  }),
   useLocations: () => ({
     isLoading: false,
     data: [{ locationCode: 'A-01', name: '一号架', capacity: 20 }],
@@ -59,6 +88,8 @@ afterEach(() => {
   cleanup();
   document.body.innerHTML = '';
   putawayEnabled = true;
+  directed = false;
+  putawayMock.mockReset();
 });
 
 function renderPage() {
@@ -94,5 +125,18 @@ describe('上架页', () => {
     renderPage();
     expect(screen.getByText(/上架已关闭/)).toBeInTheDocument();
     expect(screen.getByText('IN-WAIT')).toBeInTheDocument();
+  });
+
+  it('定向上架只显示系统建议，确认时不带手工目标', async () => {
+    directed = true;
+    putawayMock.mockResolvedValue({ movedLines: [{ skuCode: 'A-1' }] });
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(screen.getByRole('button', { name: /上架$/ }));
+    expect(await screen.findByText(/上到 A-01，4（固定库位）/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('目标库位')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /再分一个库位$/ })).not.toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '确认上架' }));
+    await waitFor(() => expect(putawayMock).toHaveBeenCalledWith({ orderNo: 'IN-WAIT' }));
   });
 });

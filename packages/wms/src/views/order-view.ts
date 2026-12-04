@@ -42,6 +42,8 @@ export interface OrderRecord {
   readonly qcNote: string | null;
   /** 释放优先级 1-9。没有时不出现，排序按 5。 */
   readonly priority?: number;
+  /** 货主。未归属时不出现。 */
+  readonly ownerId?: string;
   readonly note: string | null;
   readonly createdAt: string;
   readonly updatedAt: string;
@@ -96,6 +98,7 @@ interface OrderRow {
   qc_result: string | null;
   qc_note: string | null;
   priority: number | null;
+  owner_id: string;
   note: string | null;
   created_at: string;
   updated_at: string;
@@ -168,6 +171,7 @@ function rowToRecord(row: OrderRow): OrderRecord {
     qcResult: row.qc_result === 'pass' || row.qc_result === 'concession' || row.qc_result === 'fail' ? row.qc_result : null,
     qcNote: row.qc_note,
     ...(typeof row.priority === 'number' ? { priority: row.priority } : {}),
+    ...(row.owner_id ? { ownerId: row.owner_id } : {}),
     note: row.note,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -200,8 +204,8 @@ export class OrderView {
         if (this.#byIdRaw(p.orderId)) return; // 已应用过（幂等）
         this.db
           .prepare(
-            `INSERT INTO wms_order (id, workspace_id, order_no, direction, state, partner_id, return_of_order_id, expected_at, replenishment, note, ext_data, batch_constraint, location_constraint, priority, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?)`,
+            `INSERT INTO wms_order (id, workspace_id, order_no, direction, state, partner_id, return_of_order_id, expected_at, replenishment, note, ext_data, batch_constraint, location_constraint, priority, owner_id, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             p.orderId,
@@ -217,6 +221,7 @@ export class OrderView {
             p.batchConstraint ?? null,
             p.locationConstraint ?? null,
             typeof p.priority === 'number' ? p.priority : null,
+            p.ownerId ?? '',
             env.createdAt,
             env.createdAt,
           );

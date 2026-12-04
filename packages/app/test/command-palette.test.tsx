@@ -102,6 +102,18 @@ describe('CommandPalette：Ctrl+K 全局搜索', () => {
     });
   });
 
+  it('使用教程不在浮窗里，搜索仍能打开', async () => {
+    const user = userEvent.setup();
+    renderPalette();
+
+    await user.keyboard(ctrlK);
+    const input = await screen.findByPlaceholderText('搜索页面：入库、库存、流程…');
+    await user.type(input, '教程');
+    expect(screen.getAllByTestId('palette-result').map((node) => node.textContent).join('\n')).toContain('使用教程');
+    await user.keyboard('{Enter}');
+    expect(screen.getByTestId('page').textContent).toBe('guide');
+  });
+
   it('搜索命中动态模块页，也能进入', async () => {
     const user = userEvent.setup();
     renderPalette([uiPage('ui.vendor.asset.devices', '设备台账')]);

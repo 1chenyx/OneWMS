@@ -393,6 +393,181 @@ describe('runAgent：同一步的读并行、写按顺序', () => {
   });
 });
 
+describe('runAgent：并行小任务', () => {
+  function textOf(req: LlmTurnRequest): string {
+    const message = req.messages[0];
+    return message && message.role === 'user' ? message.text : '';
+  }
+
+  it('两件多步小任务同时开始，结论回到父任务，子任务不再拆', async () => {
+    let active = 0;
+    let maxActive = 0;
+    const calls: string[] = [];
+    const provider: LlmProvider = {
+      async completeTurn(req) {
+        const text = textOf(req);
+        const first = !text.includes('最新结果');
+        if (first && (text.includes('查询 A-1') || text.includes('查询未完成'))) {
+          active += 1;
+          maxActive = Math.max(maxActive, active);
+          await new Promise((resolve) => setTimeout(resolve, 40));
+          active -= 1;
+        }
+        if (text.includes('两件事一起做') && first) {
+          return {
+            text: '',
+            toolCalls: [
+              {
+                callId: 'p',
+                toolId: 'tasks.parallel',
+                args: {
+                  tasks: [
+                    { id: 'stock', request: '查询 A-1 库存' },
+                    { id: 'orders', request: '查询未完成出库单' },
+                  ],
+                },
+              },
+            ],
+          };
+        }
+        if (text.includes('查询 A-1') && first) {
+          expect(req.tools.some((tool) => tool.id === 'tasks.parallel')).toBe(false);
+          return {
+            text: '',
+            toolCalls: [{ callId: 'q', toolId: 'wms.inventory.query', args: { skuCode: 'A-1' } }],
+          };
+        }
+        if (text.includes('查询 A-1')) return { text: 'A-1 可用 8', toolCalls: [] };
+        if (text.includes('查询未完成') && first) {
+          return {
+            text: '',
+            toolCalls: [{ callId: 'q', toolId: 'wms.order.query', args: { direction: 'out' } }],
+          };
+        }
+        if (text.includes('查询未完成')) return { text: '未完成出库 1 单', toolCalls: [] };
+        expect(req.tools.some((tool) => tool.id === 'tasks.parallel')).toBe(true);
+        return { text: '都好了', toolCalls: [] };
+      },
+    };
+
+    const result = await runAgent('两件事一起做', {
+      provider,
+      system: 'SYS',
+      tools: [
+        ...demoTools,
+        {
+          id: 'wms.order.query',
+          label: '查询单据',
+          description: '查询单据',
+          parameters: { type: 'object', properties: {} },
+          permission: 'read',
+        },
+      ],
+      catalog: true,
+      invoke: async (toolId, _args, callId) => {
+        calls.push(`${callId ?? ''}:${toolId}`);
+        if (toolId === 'wms.inventory.query') return { skuCode: 'A-1', skuId: 'secret', quantity: 8 };
+        return { orderNo: 'OUT-1' };
+      },
+    });
+
+    expect(maxActive).toBe(2);
+    expect(calls).toHaveLength(2);
+    expect(calls).toEqual(expect.arrayContaining(['stock:q:wms.inventory.query', 'orders:q:wms.order.query']));
+    expect(result.text).toBe('都好了');
+    expect(result.invocations[0]).toMatchObject({ toolId: 'tasks.parallel', ok: true });
+    const payload = result.invocations[0]?.payload as { tasks: Array<{ id: string; text?: string }> };
+    expect(payload.tasks.map((task) => task.text)).toEqual(['A-1 可用 8', '未完成出库 1 单']);
+    expect(JSON.stringify(payload)).not.toContain('secret');
+  });
+
+  it('子任务再拆会被拒绝，不会往下开新循环', async () => {
+    let nestedCalls = 0;
+    const seen: string[] = [];
+    const provider: LlmProvider = {
+      async completeTurn(req) {
+        const text = textOf(req);
+        seen.push(text);
+        const first = !text.includes('最新结果');
+        if (text.includes('只做一件') && first) {
+          return {
+            text: '',
+            toolCalls: [
+              {
+                callId: 'p',
+                toolId: 'tasks.parallel',
+                args: { tasks: [{ id: 'only', request: '查询 A-1 库存' }] },
+              },
+            ],
+          };
+        }
+        if (text.includes('查询 A-1') && first) {
+          nestedCalls += 1;
+          return {
+            text: '',
+            toolCalls: [
+              {
+                callId: 'again',
+                toolId: 'tasks.parallel',
+                args: { tasks: [{ id: 'deeper', request: '再查一次' }] },
+              },
+            ],
+          };
+        }
+        if (text.includes('再查一次')) throw new Error('不应启动孙任务');
+        return { text: '停了', toolCalls: [] };
+      },
+    };
+
+    const result = await runAgent('只做一件', {
+      provider,
+      system: 'SYS',
+      tools: demoTools,
+      invoke: async () => ({ ok: true }),
+    });
+
+    expect(nestedCalls).toBe(1);
+    expect(result.text).toBe('停了');
+    expect(seen.some((text) => text.includes('不能再拆'))).toBe(true);
+    const payload = result.invocations[0]?.payload as { tasks: Array<{ error?: string; text?: string }> };
+    expect(payload.tasks[0]?.error).toBeUndefined();
+    expect(payload.tasks[0]?.text).toBe('停了');
+  });
+
+  it('超过 4 件直接拒绝，不执行', async () => {
+    let invoked = 0;
+    const { provider } = scriptedProvider([
+      {
+        text: '',
+        toolCalls: [
+          {
+            callId: 'p',
+            toolId: 'tasks.parallel',
+            args: {
+              tasks: [1, 2, 3, 4, 5].map((n) => ({ id: `t${n}`, request: `做第 ${n} 件` })),
+            },
+          },
+        ],
+      },
+      { text: '太多了', toolCalls: [] },
+    ]);
+
+    const result = await runAgent('五件事', {
+      provider,
+      system: 'SYS',
+      tools: demoTools,
+      invoke: async () => {
+        invoked += 1;
+        return {};
+      },
+    });
+
+    expect(invoked).toBe(0);
+    expect(result.text).toBe('太多了');
+    expect(JSON.stringify(result.invocations[0]?.payload)).toContain('一次最多 4 件');
+  });
+});
+
 describe('runAgent：maxSteps 保护', () => {
   it('模型无限调用工具时按上限中止', async () => {
     const loop: LlmTurnResponse = { text: '', toolCalls: [{ callId: 'c', toolId: 'wms.inventory.query', args: {} }] };
@@ -988,5 +1163,64 @@ describe('工具目录：瘦 schema 与 tools.load', () => {
     expect(frameText(next.requests[0].messages)).not.toContain('整组说明很长');
     expect(frameText(next.requests[0].messages)).not.toContain('group=extra');
     expect(frameText(next.requests[0].messages)).toContain('上一句回复');
+  });
+});
+
+describe('streamAgent：并行小任务的卡片', () => {
+  it('子任务的工具卡流出来，子任务的旁白不写进回复', async () => {
+    const provider: LlmProvider = {
+      async completeTurn(req) {
+        const message = req.messages[0];
+        const text = message && message.role === 'user' ? message.text : '';
+        const first = !text.includes('最新结果');
+        if (text.includes('一起') && first) {
+          return {
+            text: '我拆开做',
+            toolCalls: [
+              {
+                callId: 'p',
+                toolId: 'tasks.parallel',
+                args: { tasks: [{ id: 'stock', request: '查询 A-1 库存' }] },
+              },
+            ],
+          };
+        }
+        if (text.includes('查询 A-1') && first) {
+          return {
+            text: '查一下库存',
+            toolCalls: [{ callId: 'q', toolId: 'wms.inventory.query', args: {} }],
+          };
+        }
+        if (text.includes('查询 A-1')) return { text: 'A-1 可用 8', toolCalls: [] };
+        return { text: '可用 8', toolCalls: [] };
+      },
+    };
+
+    const { events, result } = await collect(
+      streamAgent('一起', {
+        provider,
+        system: 'SYS',
+        tools: demoTools,
+        invoke: async () => ({ skuCode: 'A-1', quantity: 8 }),
+      }),
+    );
+
+    const kinds = events.map((event) => (event.type === 'tool-call' || event.type === 'tool-result' ? `${event.type}:${event.toolId}` : event.type));
+    expect(kinds).toContain('tool-call:tasks.parallel');
+    expect(kinds).toContain('tool-call:wms.inventory.query');
+    expect(kinds).toContain('tool-result:wms.inventory.query');
+    expect(kinds).toContain('tool-result:tasks.parallel');
+    const queryAt = kinds.indexOf('tool-call:wms.inventory.query');
+    const parallelDone = kinds.indexOf('tool-result:tasks.parallel');
+    expect(queryAt).toBeGreaterThan(kinds.indexOf('tool-call:tasks.parallel'));
+    expect(queryAt).toBeLessThan(parallelDone);
+    const spoken = events
+      .filter((event) => event.type === 'text-delta')
+      .map((event) => (event.type === 'text-delta' ? event.text : ''))
+      .join('');
+    expect(spoken).toContain('我拆开做');
+    expect(spoken).toContain('可用 8');
+    expect(spoken).not.toContain('查一下库存');
+    expect(result.text).toBe('可用 8');
   });
 });

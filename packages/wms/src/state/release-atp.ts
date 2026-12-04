@@ -2,11 +2,12 @@ import type { ToolContext } from '@one/core';
 import type { WmsWorkspace } from '../wms.js';
 import { WMS_EVENT_TYPES } from '../events/catalog.js';
 import { codeOfLocation, QTY_EPS, quantizeQty } from './inventory-policy.js';
+import { orderOwnerId, ownerIdOf } from './owner-policy.js';
 import type { OrderRecord } from '../views/order-view.js';
 
 /**
  * 可承诺量（ATP）。
- * 按 SKU：非排除库位上的实物 − 冻结 − 拣货占用 − 已放行但还没扣账、也还没占用的数量。
+ * 按货主加 SKU：非排除库位上的实物 − 冻结 − 拣货占用 − 已放行但还没扣账、也还没占用的数量。未归属货主是空串，和单货主仓库同一池。
  * 排除库位上的货不进这个池子；行上点名了那个库位时，只看那一桶够不够。
  * 放行本身不写占用。占用仍发生在进入拣货。
  */
@@ -69,8 +70,12 @@ interface Consumption {
   bucket: Map<string, number>;
 }
 
-function bucketKey(skuId: string, locationId: string, batchNo: string): string {
-  return `${skuId}\u0000${locationId}\u0000${batchNo}`;
+function skuKey(ownerId: string, skuId: string): string {
+  return `${ownerId}\u0000${skuId}`;
+}
+
+function bucketKey(ownerId: string, skuId: string, locationId: string, batchNo: string): string {
+  return `${ownerId}\u0000${skuId}\u0000${locationId}\u0000${batchNo}`;
 }
 
 function add(map: Map<string, number>, key: string, qty: number): void {
@@ -82,19 +87,19 @@ export function emptyConsumption(): Consumption {
   return { sku: new Map(), bucket: new Map() };
 }
 
-function poolQty(ws: WmsWorkspace, skuId: string, exclude: ReadonlySet<string>): number {
+function poolQty(ws: WmsWorkspace, skuId: string, ownerId: string, exclude: ReadonlySet<string>): number {
   let total = 0;
   for (const row of ws.inventory.list()) {
-    if (row.skuId !== skuId || exclude.has(row.locationId)) continue;
+    if (row.skuId !== skuId || ownerIdOf(row.ownerId) !== ownerId || exclude.has(row.locationId)) continue;
     total += row.quantity;
   }
   return total;
 }
 
-function promisedQty(ws: WmsWorkspace, skuId: string, exclude: ReadonlySet<string>): number {
+function promisedQty(ws: WmsWorkspace, skuId: string, ownerId: string, exclude: ReadonlySet<string>): number {
   let qty = 0;
   for (const order of ws.orders.list('out')) {
-    if (!PROMISED.has(order.state)) continue;
+    if (orderOwnerId(order) !== ownerId || !PROMISED.has(order.state)) continue;
     if (ws.inventory.movementsByOrder(order.id).some((row) => row.net < -QTY_EPS)) continue;
     if (ws.inventory.listReservations(order.id).length > 0) continue;
     for (const line of ws.orders.lines(order.id)) {
@@ -105,10 +110,16 @@ function promisedQty(ws: WmsWorkspace, skuId: string, exclude: ReadonlySet<strin
   return qty;
 }
 
-function promisedBucket(ws: WmsWorkspace, skuId: string, locationId: string, batchNo: string): number {
+function promisedBucket(
+  ws: WmsWorkspace,
+  skuId: string,
+  ownerId: string,
+  locationId: string,
+  batchNo: string,
+): number {
   let qty = 0;
   for (const order of ws.orders.list('out')) {
-    if (!PROMISED.has(order.state)) continue;
+    if (orderOwnerId(order) !== ownerId || !PROMISED.has(order.state)) continue;
     if (ws.inventory.movementsByOrder(order.id).some((row) => row.net < -QTY_EPS)) continue;
     if (ws.inventory.listReservations(order.id).length > 0) continue;
     for (const line of ws.orders.lines(order.id)) {
@@ -125,15 +136,16 @@ function promisedBucket(ws: WmsWorkspace, skuId: string, locationId: string, bat
  */
 export function releaseGaps(ws: WmsWorkspace, order: OrderRecord, used: Consumption): ReleaseGapLine[] {
   const { exclude } = readReleaseSettings(ws);
+  const ownerId = orderOwnerId(order);
   const lines = ws.orders.lines(order.id);
   const gaps: ReleaseGapLine[] = [];
   const poolNeed = new Map<string, number>();
   for (const line of lines) {
     if (exclude.has(line.locationId)) {
-      const onHand = ws.inventory.quantityOf(line.skuId, line.locationId, line.batchNo);
+      const onHand = ws.inventory.quantityOf(line.skuId, line.locationId, line.batchNo, ownerId);
       const taken =
-        promisedBucket(ws, line.skuId, line.locationId, line.batchNo) +
-        (used.bucket.get(bucketKey(line.skuId, line.locationId, line.batchNo)) ?? 0);
+        promisedBucket(ws, line.skuId, ownerId, line.locationId, line.batchNo) +
+        (used.bucket.get(bucketKey(ownerId, line.skuId, line.locationId, line.batchNo)) ?? 0);
       const available = quantizeQty(onHand - taken);
       const short = quantizeQty(Math.max(0, line.quantity - available));
       gaps.push({
@@ -145,15 +157,17 @@ export function releaseGaps(ws: WmsWorkspace, order: OrderRecord, used: Consumpt
       });
       continue;
     }
-    poolNeed.set(line.skuId, (poolNeed.get(line.skuId) ?? 0) + line.quantity);
+    const key = skuKey(ownerId, line.skuId);
+    poolNeed.set(key, (poolNeed.get(key) ?? 0) + line.quantity);
   }
-  for (const [skuId, need] of poolNeed) {
+  for (const [key, need] of poolNeed) {
+    const skuId = key.slice(ownerId.length + 1);
     const available = quantizeQty(
-      poolQty(ws, skuId, exclude) -
-        ws.inventory.heldOf(skuId) -
-        ws.inventory.reservedOfSku(skuId) -
-        promisedQty(ws, skuId, exclude) -
-        (used.sku.get(skuId) ?? 0),
+      poolQty(ws, skuId, ownerId, exclude) -
+        ws.inventory.heldOf(skuId, ownerId) -
+        ws.inventory.reservedOfSku(skuId, [], ownerId) -
+        promisedQty(ws, skuId, ownerId, exclude) -
+        (used.sku.get(key) ?? 0),
     );
     const short = quantizeQty(Math.max(0, need - available));
     gaps.push({
@@ -180,11 +194,12 @@ export function shortText(lines: readonly ReleaseGapLine[]): string {
 /** 记下这张单占掉的可承诺量，供同一轮后面的单使用。 */
 export function consumeRelease(ws: WmsWorkspace, order: OrderRecord, used: Consumption): void {
   const { exclude } = readReleaseSettings(ws);
+  const ownerId = orderOwnerId(order);
   for (const line of ws.orders.lines(order.id)) {
     if (exclude.has(line.locationId)) {
-      add(used.bucket, bucketKey(line.skuId, line.locationId, line.batchNo), line.quantity);
+      add(used.bucket, bucketKey(ownerId, line.skuId, line.locationId, line.batchNo), line.quantity);
     } else {
-      add(used.sku, line.skuId, line.quantity);
+      add(used.sku, skuKey(ownerId, line.skuId), line.quantity);
     }
   }
 }

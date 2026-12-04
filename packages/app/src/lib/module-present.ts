@@ -15,6 +15,8 @@ export interface FlowNodeDef {
   id: string;
   lane: FlowLane;
   label: string;
+  /** 这一步干什么。流程图上常驻，不拨开关也能看见。 */
+  purpose: string;
   moduleId?: string;
   /** 跟某个模块一起出现，但不在这个方块上再放一个开关 */
   toggle?: boolean;
@@ -26,6 +28,8 @@ export interface FlowTagDef {
   lane: FlowLane;
   nodeId: string;
   label: string;
+  /** 这颗小开关干什么。和步骤说明一样常驻。 */
+  purpose: string;
 }
 
 export interface CapabilityCardCopy {
@@ -42,10 +46,11 @@ export const MODULE_PRESENT: Record<string, ModulePresentation> = {
   'module.asn': { name: '到货预报', line: '货没到可以先预报，到了再收' },
   'module.qc': { name: '质检', line: '收货之后必须质检，再上架' },
   'module.putaway': { name: '上架作业', line: '收货之后必须上架，再结束' },
-  'module.release': { name: '订单释放', line: '出库先看可承诺量，够了才放行' },
+  'module.release': { name: '订单释放', line: '出库先看库存够不够发整张单，够了才放行' },
   'module.gs1': { name: 'GS1 条码', line: '扫标准码时拆出商品、批次、效期和数量' },
   'module.packaging': { name: '多级包装', line: '在已有包装换算上登记尺寸，拣货给出整箱建议' },
   'module.wave': { name: '波次', line: '多张出库单合成一波，按库位一次拣完' },
+  'module.batchpick': { name: '分播', line: '多张出库单按格口播种，边拣边分' },
   'module.picking': { name: '拣货', line: '出库先拣货，拣完是已拣货，再发货' },
   'module.review': { name: '复核', line: '拣完之后必须复核，再打包' },
   'module.pack': { name: '打包', line: '复核之后必须打包' },
@@ -54,6 +59,8 @@ export const MODULE_PRESENT: Record<string, ModulePresentation> = {
   'module.partial': { name: '短收短发', line: '收货或发货可以按实数入账' },
   'module.reversal': { name: '单据冲销', line: '已收货、已发货仍可取消并回冲' },
   'module.return': { name: '退货', line: '按原单做客退或退供' },
+  'module.carrier': { name: '承运商发运', line: '发货时登记承运商和运单号' },
+  'module.owner': { name: '多货主', line: '库存、单据和冻结按货主分开' },
   'module.warehouse': { name: '多仓', line: '库位可以划进不同仓库' },
   'module.zone': { name: '库区', line: '按启用的分类限制库位能收货、上架还是发货' },
   'module.serial': { name: '序列号', line: '需要一物一码的商品按号收发' },
@@ -65,70 +72,130 @@ export const MODULE_PRESENT: Record<string, ModulePresentation> = {
 };
 
 export const FLOW_NODES: readonly FlowNodeDef[] = [
-  { id: 'created', lane: 'inbound', label: '建单' },
-  { id: 'announced', lane: 'inbound', label: '预报', moduleId: 'module.asn' },
-  { id: 'received', lane: 'inbound', label: '收货' },
-  { id: 'inspected', lane: 'inbound', label: '质检', moduleId: 'module.qc' },
-  { id: 'putaway', lane: 'inbound', label: '上架', moduleId: 'module.putaway' },
-  { id: 'done', lane: 'inbound', label: '完成' },
-  { id: 'created', lane: 'outbound', label: '建单' },
-  { id: 'released', lane: 'outbound', label: '释放', moduleId: 'module.release' },
-  { id: 'waved', lane: 'outbound', label: '波次', moduleId: 'module.wave' },
-  { id: 'picking', lane: 'outbound', label: '拣货', moduleId: 'module.picking' },
-  { id: 'picked', lane: 'outbound', label: '已拣货', moduleId: 'module.picking', toggle: false },
-  { id: 'reviewed', lane: 'outbound', label: '复核', moduleId: 'module.review' },
-  { id: 'packed', lane: 'outbound', label: '打包', moduleId: 'module.pack' },
-  { id: 'loaded', lane: 'outbound', label: '装车', moduleId: 'module.load' },
-  { id: 'shipped', lane: 'outbound', label: '发货' },
-  { id: 'done', lane: 'outbound', label: '完成' },
+  { id: 'created', lane: 'inbound', label: '建单', purpose: '记下要收的货和数量。这一步还不加库存。' },
+  { id: 'announced', lane: 'inbound', label: '预报', moduleId: 'module.asn', purpose: '货还没到，先登记预计到货。' },
+  { id: 'received', lane: 'inbound', label: '收货', purpose: '按单点收，库存加上。货先落在收货库位。' },
+  { id: 'inspected', lane: 'inbound', label: '质检', moduleId: 'module.qc', purpose: '查这批货合不合格。不合格的不要上架。' },
+  { id: 'putaway', lane: 'inbound', label: '上架', moduleId: 'module.putaway', purpose: '把收到的货放到存货区或拣货区的库位。' },
+  { id: 'done', lane: 'inbound', label: '完成', purpose: '这张入库单做完，不再往下走。' },
+  { id: 'created', lane: 'outbound', label: '建单', purpose: '记下要发的货和数量。这一步还不扣库存。' },
+  {
+    id: 'released',
+    lane: 'outbound',
+    label: '释放',
+    moduleId: 'module.release',
+    purpose: '看可用库存够不够发整张单。够了才允许往后做，不够的留下。不占库存，也不扣库存。',
+  },
+  { id: 'waved', lane: 'outbound', label: '波次', moduleId: 'module.wave', purpose: '把多张出库单收成一批，同一个库位的货一次拣完。' },
+  { id: 'picking', lane: 'outbound', label: '拣货', moduleId: 'module.picking', purpose: '到库位把货拣出来。拣货单关单时扣库存。' },
+  {
+    id: 'picked',
+    lane: 'outbound',
+    label: '已拣货',
+    moduleId: 'module.picking',
+    toggle: false,
+    purpose: '拣货单关单之后。跟着拣货，不能单独关。库存已经扣过，后面不再扣第二次。',
+  },
+  { id: 'reviewed', lane: 'outbound', label: '复核', moduleId: 'module.review', purpose: '核对拣出来的品种和数量。不对就先不要打包。' },
+  { id: 'packed', lane: 'outbound', label: '打包', moduleId: 'module.pack', purpose: '把核对过的货装成包裹。' },
+  { id: 'loaded', lane: 'outbound', label: '装车', moduleId: 'module.load', purpose: '把包裹装上车，准备发出。' },
+  { id: 'shipped', lane: 'outbound', label: '发货', purpose: '货离开仓库。前面没走过拣货关单的，库存在这一步扣。' },
+  { id: 'done', lane: 'outbound', label: '完成', purpose: '这张出库单做完，不再往下走。' },
 ];
 
 export const FLOW_TAGS: readonly FlowTagDef[] = [
-  { moduleId: 'module.partial', lane: 'inbound', nodeId: 'received', label: '按实数' },
-  { moduleId: 'module.reversal', lane: 'inbound', nodeId: 'received', label: '可冲销' },
-  { moduleId: 'module.reservation', lane: 'outbound', nodeId: 'picking', label: '占库存' },
-  { moduleId: 'module.partial', lane: 'outbound', nodeId: 'shipped', label: '按实数' },
-  { moduleId: 'module.reversal', lane: 'outbound', nodeId: 'shipped', label: '可冲销' },
+  {
+    moduleId: 'module.partial',
+    lane: 'inbound',
+    nodeId: 'received',
+    label: '按实数',
+    purpose: '实收可以比单据少。和发货上的「按实数」是同一个开关。',
+  },
+  {
+    moduleId: 'module.reversal',
+    lane: 'inbound',
+    nodeId: 'received',
+    label: '可冲销',
+    purpose: '已经收货的单还能取消。和发货上的「可冲销」是同一个开关。',
+  },
+  {
+    moduleId: 'module.reservation',
+    lane: 'outbound',
+    nodeId: 'picking',
+    label: '占库存',
+    purpose: '一进入拣货就先占住可用量，别人不能再拿走。',
+  },
+  {
+    moduleId: 'module.partial',
+    lane: 'outbound',
+    nodeId: 'shipped',
+    label: '按实数',
+    purpose: '实发可以比单据少。和收货上的「按实数」是同一个开关。',
+  },
+  {
+    moduleId: 'module.reversal',
+    lane: 'outbound',
+    nodeId: 'shipped',
+    label: '可冲销',
+    purpose: '已经发货的单还能取消。和收货上的「可冲销」是同一个开关。',
+  },
 ];
 
 const FLOW_RESULT: Record<string, { on: string; off: string }> = {
-  'module.asn': { on: '打开后，收货前先预报', off: '关掉后，从建单直接到收货' },
+  'module.asn': {
+    on: '打开后，收货前可以先预报。货没到也能把单子停在这一步',
+    off: '关掉后，从建单直接到收货',
+  },
   'module.qc': {
-    on: '打开后，收货后必须先质检。质检在质检页做',
-    off: '关掉后，收货后直接上架或结束。已经质检的单仍可继续',
+    on: '打开后，收货后必须先质检，再上架。质检在质检页做。库存已经在收货时加上',
+    off: '关掉后，收货后直接上架或结束。已经在质检的单还能做完',
   },
   'module.release': {
-    on: '打开后，新建出库单先停在待释放。可承诺量够了才放到已释放，再到波次或拣货。放行在释放页做',
-    off: '关掉后，新的出库单直接按原流程走。还在待释放的单会在打开出库清单时自动放行',
+    on: '打开后，新出库单先停在待释放。可用库存够发整张单，才在释放页放行，然后才能组波、拣货或发货。不够的整张留下，不占库存',
+    off: '关掉后，新出库单不再等放行，建完就走后面还开着的步骤。已经停在待释放的，打开出库单时会自动放行',
   },
   'module.wave': {
-    on: '打开后，建单后要把出库单组成波次。一波按库位一起拣。组波在波次页做',
-    off: '关掉后，从建单直接拣货或发货。已经组波的单仍可继续',
+    on: '打开后，出库单要先在波次页组成一波，再按库位一起拣',
+    off: '关掉后，不组波，一张单直接去拣货或发货。已经组进波次的还能做完',
   },
   'module.putaway': {
-    on: '打开后，收货后必须先上架再结束。上架在上架页做',
-    off: '关掉后，收完直接结束。已经上架的单仍可结束',
+    on: '打开后，收货后必须先上架再结束。上架在上架页做，把货放到存货区或拣货区',
+    off: '关掉后，收完可以直接结束，货留在收货库位。已经在上架的还能结束',
   },
   'module.picking': {
-    on: '打开后，出库单进入拣货中。拣完关单后是已拣货，再到出库单发货。不能直接发货或完成',
-    off: '关掉后，跳过拣货和已拣货。已经在拣货中的单仍可发货或取消，已经拣完的单仍可发货',
+    on: '打开后，必须先拣货。拣完关单后是已拣货，库存这时扣掉，然后再复核或发货。不能从出库单直接发货',
+    off: '关掉后，跳过拣货和已拣货。发货时才扣库存。已经在拣的单还能发货或取消，已经拣完的还能发货',
   },
   'module.review': {
-    on: '打开后，发货前必须复核。复核在复核页做',
-    off: '关掉后，跳过复核。已经复核的单仍可继续',
+    on: '打开后，发货前必须在复核页核对品种和数量。这一步不扣库存',
+    off: '关掉后，跳过复核。已经复核的单还能继续',
   },
   'module.pack': {
-    on: '打开后，发货前必须打包。打包在打包页做',
-    off: '关掉后，跳过打包。已经打包的单仍可继续',
+    on: '打开后，发货前必须在打包页把货装成包裹。这一步不扣库存',
+    off: '关掉后，跳过打包。已经打包的单还能继续',
   },
   'module.load': {
-    on: '打开后，发货前必须装车。装车在装车页做',
-    off: '关掉后，跳过装车。已经装车的单仍可发货',
+    on: '打开后，发货前必须在装车页把包裹装上车。这一步不扣库存',
+    off: '关掉后，跳过装车。已经装车的单还能发货',
   },
-  'module.reservation': { on: '打开后，拣货时先占住这部分货', off: '关掉后，拣货不再占库存' },
-  'module.partial': { on: '打开后，收货和发货可以按实数', off: '关掉后，收货和发货都按单上的数量' },
-  'module.reversal': { on: '打开后，收货或发货之后可以取消并冲回库存', off: '关掉后，收货或发货之后不能再冲销' },
+  'module.reservation': {
+    on: '打开后，一进入拣货就占住这部分可用量，别人不能再拿走。发货或取消后放开',
+    off: '关掉后，拣货不再占库存，要等发货或拣货关单才扣',
+  },
+  'module.partial': {
+    on: '打开后，收货和发货可以按实际数量入账，可以比单据少',
+    off: '关掉后，收货和发货都必须按单上的数量整单入账',
+  },
+  'module.reversal': {
+    on: '打开后，已经收货或已经发货的单还能取消，库存按原数冲回去',
+    off: '关掉后，收货或发货之后不能再取消冲销',
+  },
 };
+
+/** 开关两句。流程图上常驻，确认弹窗只用其中一句。 */
+export function flowSwitchCopy(moduleId: string): { on: string; off: string } | undefined {
+  return FLOW_RESULT[moduleId];
+}
 
 export const CAPABILITY_CARDS: readonly CapabilityCardCopy[] = [
   {
@@ -170,6 +237,14 @@ export const CAPABILITY_CARDS: readonly CapabilityCardCopy[] = [
     detail: '',
     onResult: '打开后，出入库单可以按原单开客退或退供',
     offResult: '关掉后，不能再开新的退货单',
+  },
+  {
+    moduleId: 'module.batchpick',
+    group: 'page',
+    place: '作业里会出现「分播」',
+    detail: '多张出库单按勾选顺序分到格口，边拣边分。和波次不能同时用在同一张单上',
+    onResult: '打开后，作业里会出现分播',
+    offResult: '关掉后，作业里不再出现分播',
   },
   {
     moduleId: 'module.replenish',

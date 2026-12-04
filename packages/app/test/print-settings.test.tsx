@@ -48,6 +48,7 @@ const wrap = (ui: ReactNode) => (
 );
 
 beforeEach(() => {
+  if (typeof document.elementFromPoint !== 'function') document.elementFromPoint = () => null;
   harness.proposeMock.mockReset();
   harness.confirmMock.mockReset();
   harness.rejectMock.mockReset();
@@ -82,6 +83,22 @@ describe('打印设置', () => {
 
     await user.click(screen.getByRole('button', { name: '加文字字段' }));
     expect(within(preview).getByText('单号：OUT-示例-1')).toBeInTheDocument();
+    expect(screen.getByRole('spinbutton', { name: '横坐标' })).toBeInTheDocument();
+
+    await user.keyboard('{Control>}z{/Control}');
+    expect(within(preview).queryByText('单号：OUT-示例-1')).not.toBeInTheDocument();
+  });
+
+  it('点中纸上的文字后能改位置，双击可以直接改字', async () => {
+    const user = userEvent.setup();
+    render(wrap(<PrintSettingsPage />));
+    const preview = screen.getByTestId('print-layout-preview');
+    await user.click(within(preview).getByText('入库单 IN-示例-1'));
+    expect(screen.getByRole('spinbutton', { name: '横坐标' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '靠左' })).toBeInTheDocument();
+
+    await user.dblClick(within(preview).getByText('入库单 IN-示例-1'));
+    expect(screen.getByRole('textbox', { name: '纸上文字' })).toHaveValue('{title}');
   });
 
   it('商品标签改纸张后保存，只提交改过的种类', async () => {

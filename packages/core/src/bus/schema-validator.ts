@@ -14,6 +14,14 @@ export interface ParameterSchema {
 export interface ParameterProperty {
   type: 'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object';
   description?: string;
+  /** 确认界面上的短名。没有就用 description 的第一句。 */
+  label?: string;
+  /** 标量新值 → 确认里的一整句。布尔用 "true" / "false"。 */
+  valueText?: Record<string, string>;
+  /** 对象或数组改了时的一整句。可配合 itemText 列出数组里的名字。 */
+  changeText?: string;
+  /** 数组元素的值 → 中文名。 */
+  itemText?: Record<string, string>;
   /** true 时允许 JSON null，用来清空可选字段 */
   nullable?: boolean;
   enum?: (string | number)[];

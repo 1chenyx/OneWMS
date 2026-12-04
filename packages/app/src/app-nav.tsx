@@ -21,6 +21,7 @@ export type BuiltinPage =
   | 'products'
   | 'skus'
   | 'partners'
+  | 'owners'
   | 'carriers'
   | 'locations'
   | 'print'
@@ -30,6 +31,7 @@ export type BuiltinPage =
   | 'outbound'
   | 'release'
   | 'wave'
+  | 'seed'
   | 'pickings'
   | 'review'
   | 'pack'
@@ -48,9 +50,12 @@ export type BuiltinPage =
   | 'flows'
   | 'rules'
   | 'modules'
+  | 'templates'
   | 'integrations'
   | 'users'
-  | 'settings';
+  | 'settings'
+  /** 使用教程。只从顶栏进入，不进左侧浮窗。 */
+  | 'guide';
 
 /**
  * 页面 key（B.6 起开放）。

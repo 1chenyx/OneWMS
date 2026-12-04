@@ -26,6 +26,8 @@ export function codesFor(ws: WmsWorkspace, place: NumberPlaceId): string[] {
       return ws.pickings.list().map((row) => row.pickingNo);
     case 'wave':
       return ws.waves.list().map((row) => row.waveNo);
+    case 'batch':
+      return ws.batches.list().map((row) => row.batchNo);
     case 'stocktake':
       return ws.stocktakes.list().map((row) => row.stocktakeNo);
     case 'transfer':
@@ -43,6 +45,8 @@ export function codesFor(ws: WmsWorkspace, place: NumberPlaceId): string[] {
       return ws.locations.list().map((row) => row.locationCode);
     case 'warehouse':
       return ws.warehouses.list().map((row) => row.warehouseCode);
+    case 'owner':
+      return ws.owners.list().map((row) => row.ownerCode);
     case 'zone':
       return ws.zones.list().map((row) => row.zoneCode);
     case 'lpn':

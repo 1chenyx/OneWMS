@@ -111,6 +111,7 @@ describe('ModuleRail：rbac 授权决定「用户与角色」入口', () => {
     expect(screen.getByText('设置')).toBeInTheDocument();
     expect(screen.getByText('模块')).toBeInTheDocument();
     expect(screen.queryByText('流程')).not.toBeInTheDocument();
+    expect(screen.queryByText('模板市场')).not.toBeInTheDocument();
   });
 
   it('模块启用且有 page:* 授权时渲染入口，点它进入 users 页', async () => {

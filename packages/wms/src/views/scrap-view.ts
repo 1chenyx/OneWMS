@@ -21,6 +21,8 @@ export interface ScrapRecord {
   /** 'created'（待确认）/ 'confirmed'（已确认）/ 'canceled'（已取消） */
   readonly state: string;
   readonly note: string | null;
+  /** 货主。未归属时不出现。 */
+  readonly ownerId?: string;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -39,6 +41,7 @@ interface ScrapRow {
   scrap_no: string;
   state: string;
   note: string | null;
+  owner_id: string;
   created_at: string;
   updated_at: string;
 }
@@ -69,6 +72,7 @@ function rowToRecord(row: ScrapRow): ScrapRecord {
     scrapNo: row.scrap_no,
     state: row.state,
     note: row.note,
+    ...(row.owner_id ? { ownerId: row.owner_id } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -88,10 +92,10 @@ export class ScrapView {
         if (this.#byIdRaw(p.scrapId)) return; // 已应用过（幂等）
         this.db
           .prepare(
-            `INSERT INTO wms_scrap (id, workspace_id, scrap_no, state, note, created_at, updated_at)
-             VALUES (?, ?, ?, 'created', ?, ?, ?)`,
+            `INSERT INTO wms_scrap (id, workspace_id, scrap_no, state, note, owner_id, created_at, updated_at)
+             VALUES (?, ?, ?, 'created', ?, ?, ?, ?)`,
           )
-          .run(p.scrapId, this.workspaceId, p.scrapNo, p.note ?? null, env.createdAt, env.createdAt);
+          .run(p.scrapId, this.workspaceId, p.scrapNo, p.note ?? null, p.ownerId ?? '', env.createdAt, env.createdAt);
         const insertLine = this.db.prepare(
           `INSERT INTO wms_scrap_line (id, workspace_id, scrap_id, sku_id, location_id, batch_no, quantity, serials)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)

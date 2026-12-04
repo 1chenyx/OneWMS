@@ -18,8 +18,8 @@ export function migrateWms(db: SqliteDatabase): void {
     // 投影是 oplog 的缓存。构造期 sync() 从 cursor = -1 重放，内核 oplog 本函数不碰。
     // applyEvent 有幂等早退：同一条 handler 写的表必须一起丢，否则兄弟表补不回来；
     // 没被这条 handler 写到的表留下——重放对它们是空操作，哨兵行不会被清掉。
-    //  1. 流水或汇总缺 batch_no：成对丢 wms_inventory_ledger + wms_inventory。
-    //     流水用 event_id 早退，只丢流水会让汇总被重放再加一遍。主键带批次，不能 ALTER。
+    //  1. 流水或汇总缺 batch_no 或 owner_id：成对丢 wms_inventory_ledger + wms_inventory。
+    //     流水用 event_id 早退，只丢流水会让汇总被重放再加一遍。主键带批次和货主，不能 ALTER。
     //  2. wms_sku 缺 barcode / reorder_point / status / unit：只丢 wms_sku。
     //     ALTER DEFAULT 0 补不出事件里的 reorderPoint；skuCreated 见行即 return。
     //  3. wms_order 缺 partner_id，或行缺 location_id / batch_no：头和行一起丢。
@@ -36,10 +36,15 @@ export function migrateWms(db: SqliteDatabase): void {
     const ledgerCols = info('wms_inventory_ledger');
     const inventoryCols = info('wms_inventory');
     if (
-      (ledgerCols.length > 0 && !has(ledgerCols, 'batch_no')) ||
-      (inventoryCols.length > 0 && !has(inventoryCols, 'batch_no'))
+      (ledgerCols.length > 0 && (!has(ledgerCols, 'batch_no') || !has(ledgerCols, 'owner_id'))) ||
+      (inventoryCols.length > 0 && (!has(inventoryCols, 'batch_no') || !has(inventoryCols, 'owner_id')))
     ) {
       drop('wms_inventory_ledger', 'wms_inventory');
+    }
+    const stocktakeLineCols = info('wms_stocktake_line');
+    if (stocktakeLineCols.length > 0 && !has(stocktakeLineCols, 'owner_id')) {
+      // 行 id 和唯一键都带货主。头在则 created 早退，行补不回来，所以头和行一起丢。
+      drop('wms_stocktake_line', 'wms_stocktake');
     }
 
     const skuCols = info('wms_sku');
@@ -116,6 +121,9 @@ export function migrateWms(db: SqliteDatabase): void {
     // 老库 ALTER 补列即可；包定义是 SKU 主数据，删改不影响已开单（行上另有录入快照）
     if (skuColsNow.length > 0 && !skuColsNow.some((c) => c.name === 'packages')) {
       db.exec(`ALTER TABLE wms_sku ADD COLUMN packages TEXT`);
+    }
+    if (skuColsNow.length > 0 && !skuColsNow.some((c) => c.name === 'putaway_location_id')) {
+      db.exec(`ALTER TABLE wms_sku ADD COLUMN putaway_location_id TEXT`);
     }
     // 包装级条码（箱码）：JSON {"箱":"690..."}，可空（NULL = 没设）。
     // 键必须对上 SKU 的包装单位（自有或继承商品的），扫到即按该包装录入
@@ -297,6 +305,21 @@ export function migrateWms(db: SqliteDatabase): void {
       CREATE INDEX IF NOT EXISTS idx_wms_partner_ws ON wms_partner (workspace_id);
     `);
 
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS wms_owner (
+        id           TEXT NOT NULL PRIMARY KEY,
+        workspace_id TEXT NOT NULL,
+        owner_code   TEXT NOT NULL,
+        name         TEXT NOT NULL,
+        note         TEXT,
+        status       TEXT NOT NULL DEFAULT 'active',
+        created_at   TEXT NOT NULL,
+        updated_at   TEXT NOT NULL,
+        UNIQUE (workspace_id, owner_code)
+      );
+      CREATE INDEX IF NOT EXISTS idx_wms_owner_ws ON wms_owner (workspace_id);
+    `);
+
     // ── 单据主表（状态机当前态 + 业务键：workspace + order_no；M21 加
     //    partner_id 往来单位列——入库=供应商/出库=客户，可空）──
     db.exec(`
@@ -317,6 +340,7 @@ export function migrateWms(db: SqliteDatabase): void {
         qc_result    TEXT,
         qc_note      TEXT,
         priority     INTEGER,
+        owner_id     TEXT NOT NULL DEFAULT '',
         created_at   TEXT NOT NULL,
         updated_at   TEXT NOT NULL,
         UNIQUE (workspace_id, order_no)
@@ -360,6 +384,10 @@ export function migrateWms(db: SqliteDatabase): void {
     const orderColsPriority = db.pragma('table_info(wms_order)') as { name: string }[];
     if (orderColsPriority.length > 0 && !orderColsPriority.some((c) => c.name === 'priority')) {
       db.exec(`ALTER TABLE wms_order ADD COLUMN priority INTEGER`);
+    }
+    const orderColsOwner = db.pragma('table_info(wms_order)') as { name: string }[];
+    if (orderColsOwner.length > 0 && !orderColsOwner.some((c) => c.name === 'owner_id')) {
+      db.exec(`ALTER TABLE wms_order ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''`);
     }
 
     // 状态冲突队列（投影，可丢）：from 对不上的 state_changed 落在这里，不改单据状态。
@@ -458,6 +486,7 @@ export function migrateWms(db: SqliteDatabase): void {
         sku_id       TEXT NOT NULL,
         location_id  TEXT NOT NULL DEFAULT '${DEFAULT_LOCATION_ID}',
         batch_no     TEXT NOT NULL DEFAULT '${DEFAULT_BATCH_NO}',
+        owner_id     TEXT NOT NULL DEFAULT '',
         batch_expiry_date TEXT,
         delta        REAL NOT NULL,
         reason       TEXT NOT NULL,
@@ -481,9 +510,10 @@ export function migrateWms(db: SqliteDatabase): void {
         sku_id       TEXT NOT NULL,
         location_id  TEXT NOT NULL DEFAULT '${DEFAULT_LOCATION_ID}',
         batch_no     TEXT NOT NULL DEFAULT '${DEFAULT_BATCH_NO}',
+        owner_id     TEXT NOT NULL DEFAULT '',
         batch_expiry_date TEXT,
         quantity     REAL NOT NULL DEFAULT 0,
-        PRIMARY KEY (workspace_id, sku_id, location_id, batch_no)
+        PRIMARY KEY (workspace_id, sku_id, location_id, batch_no, owner_id)
       );
     `);
 
@@ -496,12 +526,17 @@ export function migrateWms(db: SqliteDatabase): void {
         id           TEXT NOT NULL PRIMARY KEY,
         workspace_id TEXT NOT NULL,
         sku_id       TEXT NOT NULL,
+        owner_id     TEXT NOT NULL DEFAULT '',
         quantity     REAL NOT NULL,
         reason       TEXT NOT NULL,
         created_at   TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_wms_hold_sku ON wms_inventory_hold (workspace_id, sku_id);
     `);
+    const holdCols = db.pragma('table_info(wms_inventory_hold)') as { name: string }[];
+    if (holdCols.length > 0 && !holdCols.some((c) => c.name === 'owner_id')) {
+      db.exec(`ALTER TABLE wms_inventory_hold ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''`);
+    }
 
     // ── 拣货占用（module.reservation）：活动占用行。纯新增表，老库 CREATE 即可，
     //    不触发整组 DROP——历史事件里没有占用，空表即正确。释放即删行。──
@@ -514,6 +549,7 @@ export function migrateWms(db: SqliteDatabase): void {
         sku_id       TEXT NOT NULL,
         location_id  TEXT NOT NULL,
         batch_no     TEXT NOT NULL,
+        owner_id     TEXT NOT NULL DEFAULT '',
         quantity     REAL NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_wms_reservation_sku
@@ -521,6 +557,10 @@ export function migrateWms(db: SqliteDatabase): void {
       CREATE INDEX IF NOT EXISTS idx_wms_reservation_order
         ON wms_inventory_reservation (workspace_id, order_id);
     `);
+    const reservationCols = db.pragma('table_info(wms_inventory_reservation)') as { name: string }[];
+    if (reservationCols.length > 0 && !reservationCols.some((c) => c.name === 'owner_id')) {
+      db.exec(`ALTER TABLE wms_inventory_reservation ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''`);
+    }
 
     // ── 盘点单主表（M17，业务键：workspace + stocktake_no）──
     //    location_ids 是范围声明（JSON 库位 id 数组；NULL = 全场）——真相在
@@ -552,9 +592,10 @@ export function migrateWms(db: SqliteDatabase): void {
         sku_id        TEXT NOT NULL,
         location_id   TEXT NOT NULL,
         batch_no      TEXT NOT NULL,
+        owner_id      TEXT NOT NULL DEFAULT '',
         expected_qty  REAL NOT NULL,
         counted_qty   REAL,
-        UNIQUE (workspace_id, stocktake_id, sku_id, location_id, batch_no)
+        UNIQUE (workspace_id, stocktake_id, sku_id, location_id, batch_no, owner_id)
       );
       CREATE INDEX IF NOT EXISTS idx_wms_stocktake_line_st
         ON wms_stocktake_line (workspace_id, stocktake_id);
@@ -661,6 +702,33 @@ export function migrateWms(db: SqliteDatabase): void {
         ON wms_wave_order (workspace_id, order_id);
     `);
 
+    // ── 分播：多张出库单按格口播种。state 固定 open / picking / canceled。
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS wms_pick_batch (
+        id            TEXT NOT NULL PRIMARY KEY,
+        workspace_id  TEXT NOT NULL,
+        batch_no      TEXT NOT NULL,
+        state         TEXT NOT NULL,
+        note          TEXT,
+        picking_no    TEXT,
+        created_at    TEXT NOT NULL,
+        updated_at    TEXT NOT NULL,
+        UNIQUE (workspace_id, batch_no)
+      );
+      CREATE INDEX IF NOT EXISTS idx_wms_pick_batch_ws ON wms_pick_batch (workspace_id);
+      CREATE TABLE IF NOT EXISTS wms_pick_batch_order (
+        id            TEXT NOT NULL PRIMARY KEY,
+        workspace_id  TEXT NOT NULL,
+        batch_id      TEXT NOT NULL,
+        order_id      TEXT NOT NULL,
+        order_no      TEXT NOT NULL,
+        bin_no        INTEGER NOT NULL,
+        UNIQUE (workspace_id, batch_id, order_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_wms_pick_batch_order_order
+        ON wms_pick_batch_order (workspace_id, order_id);
+    `);
+
     // ── 调拨单（跨仓/跨库位两阶段转移）。state 固定生命周期
     //    created/inTransit/completed/canceled——M17 盘点先例，不进 Profile workflows。
     //    库存影响走普通 inventory.adjusted（reason: transfer:{单号}）。
@@ -673,6 +741,7 @@ export function migrateWms(db: SqliteDatabase): void {
         from_warehouse_id TEXT,
         to_warehouse_id  TEXT,
         note             TEXT,
+        owner_id         TEXT NOT NULL DEFAULT '',
         created_at       TEXT NOT NULL,
         updated_at       TEXT NOT NULL,
         UNIQUE (workspace_id, transfer_no)
@@ -697,6 +766,10 @@ export function migrateWms(db: SqliteDatabase): void {
     if (transferLineCols.length > 0 && !transferLineCols.some((c) => c.name === 'serials')) {
       db.exec(`ALTER TABLE wms_transfer_line ADD COLUMN serials TEXT`);
     }
+    const transferCols = db.pragma('table_info(wms_transfer)') as { name: string }[];
+    if (transferCols.length > 0 && !transferCols.some((c) => c.name === 'owner_id')) {
+      db.exec(`ALTER TABLE wms_transfer ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''`);
+    }
 
     // ── 报损单（报废/损坏出库的单据化记录）。state 固定生命周期
     //    created/confirmed/canceled。扣减走普通 inventory.adjusted（reason: scrap:{单号}）。
@@ -707,6 +780,7 @@ export function migrateWms(db: SqliteDatabase): void {
         scrap_no      TEXT NOT NULL,
         state         TEXT NOT NULL,
         note          TEXT,
+        owner_id      TEXT NOT NULL DEFAULT '',
         created_at    TEXT NOT NULL,
         updated_at    TEXT NOT NULL,
         UNIQUE (workspace_id, scrap_no)
@@ -729,6 +803,10 @@ export function migrateWms(db: SqliteDatabase): void {
     const scrapLineCols = db.pragma('table_info(wms_scrap_line)') as { name: string }[];
     if (scrapLineCols.length > 0 && !scrapLineCols.some((c) => c.name === 'serials')) {
       db.exec(`ALTER TABLE wms_scrap_line ADD COLUMN serials TEXT`);
+    }
+    const scrapCols = db.pragma('table_info(wms_scrap)') as { name: string }[];
+    if (scrapCols.length > 0 && !scrapCols.some((c) => c.name === 'owner_id')) {
+      db.exec(`ALTER TABLE wms_scrap ADD COLUMN owner_id TEXT NOT NULL DEFAULT ''`);
     }
     db.exec(`
 

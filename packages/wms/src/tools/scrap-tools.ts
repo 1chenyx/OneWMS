@@ -19,6 +19,7 @@ import {
   resolveLocation,
 } from '../state/inventory-policy.js';
 import { appendSerialPlans, planDocumentSerials, takeLineSerials } from '../state/serial-policy.js';
+import { ownerEventField, ownerIdOf, resolveWriteOwner } from '../state/owner-policy.js';
 import { assertLocationsNotCounting } from '../state/stocktake-lock.js';
 import { getScrapDetail, listScraps } from '../queries/scrap-queries.js';
 import { def, type WorkspaceResolver } from './tool-def.js';
@@ -36,11 +37,12 @@ export function createScrapTools(resolveWorkspace: WorkspaceResolver): ToolDefin
     lines: ScrapLineInput[];
     scrapNo?: string;
     note?: string;
+    ownerCode?: string;
   }> = {
     id: 'wms.scrap.create',
     label: '创建报损单',
     description:
-      '创建一张报损单（报废/损坏出库的单据化记录）。每行 = SKU + 库位 + 批次 + 数量。生命周期：新建（created）→ wms.scrap.confirm 确认（逐行从库位批次扣减，流水 reason: scrap:单号）→ 已确认；新建阶段可用 wms.scrap.cancel 取消（不动库存）。序列号模块开着时，按序列号管理的 SKU 必须带齐 serials，建单占用，确认才出库。模块关着不能带 serials，按数量报损。在托盘上的号要先卸下。',
+      '创建一张报损单（报废/损坏出库的单据化记录）。每行 = SKU + 库位 + 批次 + 数量。生命周期：新建（created）→ wms.scrap.confirm 确认（逐行从库位批次扣减，流水 reason: scrap:单号）→ 已确认；新建阶段可用 wms.scrap.cancel 取消（不动库存）。序列号模块开着时，按序列号管理的 SKU 必须带齐 serials，建单占用，确认才出库。模块关着不能带 serials，按数量报损。在托盘上的号要先卸下。module.owner 启用时必须传 ownerCode，确认扣减记在这个货主上。',
     permission: 'write',
     parameters: {
       type: 'object',
@@ -53,6 +55,7 @@ export function createScrapTools(resolveWorkspace: WorkspaceResolver): ToolDefin
         },
         scrapNo: { type: 'string', description: '报损单号（可选。不传或空着按编号规则生成）' },
         note: { type: 'string', description: '备注（可选，如 破损/过期/丢失）' },
+        ownerCode: { type: 'string', description: '货主编码（module.owner 启用时必填）' },
       },
       required: ['lines'],
     },
@@ -60,6 +63,7 @@ export function createScrapTools(resolveWorkspace: WorkspaceResolver): ToolDefin
       const ws = resolveWorkspace(ctx.workspaceId);
       ws.sync();
       if (!params.lines || params.lines.length === 0) throw new ScrapNoLinesError();
+      const ownerId = resolveWriteOwner(ws, params.ownerCode);
       const seen = new Set<string>();
       const lines: ScrapLinePayload[] = params.lines.map((line) => {
         const sku = ws.skus.byCode(line.skuCode);
@@ -94,6 +98,7 @@ export function createScrapTools(resolveWorkspace: WorkspaceResolver): ToolDefin
         scrapNo,
         lines,
         note: params.note,
+        ...ownerEventField(ownerId),
       });
       ws.sync();
       return { scrapId, scrapNo, state: 'created' as const, lineCount: lines.length };
@@ -124,7 +129,7 @@ export function createScrapTools(resolveWorkspace: WorkspaceResolver): ToolDefin
       for (const line of lines) {
         const sku = ws.skus.byId(line.skuId);
         if (!sku) throw new SkuNotFoundError(line.skuId);
-        const available = ws.inventory.quantityOf(line.skuId, line.locationId, line.batchNo);
+        const available = ws.inventory.quantityOf(line.skuId, line.locationId, line.batchNo, ownerIdOf(sc.ownerId));
         if (available + QTY_EPS < line.quantity) {
           throw new InsufficientStockError(sku.skuCode, -line.quantity, available);
         }
@@ -172,6 +177,7 @@ export function createScrapTools(resolveWorkspace: WorkspaceResolver): ToolDefin
             locationId: line.locationId,
             locationCode: codeOfLocation(ws, line.locationId),
             batchNo: line.batchNo,
+            ...ownerEventField(sc.ownerId),
           });
         }
         appendSerialPlans(ctx, serialPlans);

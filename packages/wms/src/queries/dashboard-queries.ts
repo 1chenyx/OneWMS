@@ -167,6 +167,8 @@ export interface DashboardWorkload {
   pickingOpen: number;
   /** 波次还没生成拣货单（open） */
   waveOpen: number;
+  /** 分播还没生成拣货单（open） */
+  batchOpen: number;
   /** 盘点中（created） */
   stocktakeOpen: number;
   /** 调拨未完成：新建 + 在途 */
@@ -197,6 +199,7 @@ export function getDashboardWorkload(ws: WmsWorkspace): DashboardWorkload {
     outboundOpen,
     pickingOpen: ws.pickings.list('created').length,
     waveOpen: ws.waves.list().filter((wave) => wave.state === 'open').length,
+    batchOpen: ws.batches.list().filter((batch) => batch.state === 'open').length,
     stocktakeOpen: ws.stocktakes.list().filter((row) => row.state === 'created').length,
     transferOpen,
     transferInTransit,

@@ -1,10 +1,11 @@
 import { useState } from 'react';
-import { Button, Tag, Typography } from 'antd';
+import { Button, Modal, Tag, Typography } from 'antd';
 import type { ProposeResponse } from '../api/profile-api';
 import { humanizeImpact } from '../lib/module-present';
 
 /**
- * 贴在被拨动的方块或卡片旁边。生效后才写入，撤销则放弃这次提议。
+ * 生效后才写入，撤销则放弃这次提议。
+ * 规则页和流程页用弹窗。模块、打印、对接、模板仍贴在被改的那一块旁边。
  */
 
 const STYLE = `
@@ -35,6 +36,7 @@ export default function ChangeConfirm({
   onApply,
   nameOf,
   applyDisabled = false,
+  dialog = false,
 }: {
   text: string;
   report: ProposeResponse['report'] | undefined;
@@ -43,12 +45,14 @@ export default function ChangeConfirm({
   onApply: () => void;
   nameOf: (id: string) => string;
   applyDisabled?: boolean;
+  /** 规则和流程：弹窗里确认，不在当前卡片上贴确认条 */
+  dialog?: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  return (
-    <div className="change-confirm" role="region" aria-label="确认这次修改">
+  const body = (
+    <>
       <style>{STYLE}</style>
-      <Typography.Paragraph style={{ marginBottom: 0 }}>{text}</Typography.Paragraph>
+      <Typography.Paragraph style={{ marginBottom: 0, fontSize: dialog ? 16 : undefined }}>{text}</Typography.Paragraph>
       <div className="change-confirm-actions">
         {report ? (
           <Button type="link" onClick={() => setOpen((value) => !value)} disabled={confirming}>
@@ -79,6 +83,27 @@ export default function ChangeConfirm({
           </ul>
         </>
       ) : null}
+    </>
+  );
+  if (dialog) {
+    return (
+      <Modal
+        title="请确认这次修改"
+        open
+        footer={null}
+        width={520}
+        destroyOnHidden
+        maskClosable={false}
+        closable={false}
+        keyboard={false}
+      >
+        {body}
+      </Modal>
+    );
+  }
+  return (
+    <div className="change-confirm" role="region" aria-label="确认这次修改">
+      {body}
     </div>
   );
 }

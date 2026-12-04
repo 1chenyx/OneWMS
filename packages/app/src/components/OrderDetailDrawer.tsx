@@ -216,6 +216,9 @@ export default function OrderDetailDrawer({
             ) : null}
             <div>创建时间：{order.createdAt.slice(0, 19).replace('T', ' ')}</div>
             {order.returnOfOrderNo ? <div>原单号：{order.returnOfOrderNo}（不能改）</div> : null}
+            {order.ownerCode ? (
+              <div>货主：{order.ownerName ? `${order.ownerName}（${order.ownerCode}）` : order.ownerCode}</div>
+            ) : null}
             {editing && draft && policy.partner ? (
               <div style={{ marginTop: 8 }}>
                 <Typography.Text>往来单位</Typography.Text>

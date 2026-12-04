@@ -5,6 +5,7 @@ import {
   FLOW_NODES,
   FLOW_TAGS,
   flowResult,
+  flowSwitchCopy,
   laneTitle,
   type FlowLane,
   type FlowNodeDef,
@@ -27,10 +28,7 @@ const LANE_HINT: Record<FlowLane, string> = {
   outbound: '拣货 · 复核 · 发货',
 };
 
-const LANE_LEAD: Record<FlowLane, string> = {
-  inbound: '从上到下做到完成。关掉的步骤会变灰，这一单跳过它。',
-  outbound: '从上到下做到发货。关掉的步骤会变灰，这一单跳过它。',
-};
+const LANE_LEAD = '每张卡片写着这一步干什么。带开关的，下面写着打开和关掉之后新单怎么走。';
 
 const PAGE_STYLE = `
 .flow-page {
@@ -118,7 +116,7 @@ const PAGE_STYLE = `
 }
 .lane-lead {
   margin: 6px 0 0;
-  max-width: 460px;
+  max-width: 640px;
   color: rgba(0, 0, 0, 0.45);
   font-size: 13px;
   line-height: 1.55;
@@ -127,7 +125,7 @@ const PAGE_STYLE = `
   position: relative;
   display: flex;
   flex-direction: column;
-  width: min(560px, 100%);
+  width: min(640px, 100%);
   margin: 0 auto;
   padding: 8px 24px 48px 72px;
   box-sizing: border-box;
@@ -145,9 +143,7 @@ const PAGE_STYLE = `
 .node {
   position: relative;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px 12px;
+  align-items: flex-start;
   width: 100%;
   box-sizing: border-box;
   padding: 14px 16px;
@@ -184,6 +180,19 @@ const PAGE_STYLE = `
   color: transparent;
   box-shadow: 0 0 0 4px var(--paper), inset 0 0 0 2px var(--line-strong);
 }
+.node-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.node-top {
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+  min-height: 22px;
+}
 .node-label {
   flex: 1;
   font-size: 15px;
@@ -192,6 +201,36 @@ const PAGE_STYLE = `
   white-space: nowrap;
 }
 .node.is-off .node-label { color: rgba(0, 0, 0, 0.45); }
+.node-purpose,
+.node-effect {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.55;
+  font-weight: 400;
+  color: rgba(0, 0, 0, 0.65);
+  white-space: normal;
+}
+.node-effect-k {
+  display: inline-block;
+  min-width: 28px;
+  margin-right: 6px;
+  color: rgba(0, 0, 0, 0.45);
+}
+.node.is-off .node-purpose,
+.node.is-off .node-effect { color: rgba(0, 0, 0, 0.45); }
+.node-tag {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line);
+}
+.node-tag-label {
+  flex: 1;
+  font-size: 13px;
+  font-weight: 500;
+}
 .node-skip {
   flex: none;
   padding: 0 8px;
@@ -200,14 +239,6 @@ const PAGE_STYLE = `
   color: rgba(0, 0, 0, 0.45);
   font-size: 12px;
   line-height: 20px;
-}
-.node-switch {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-  font-size: 12px;
-  color: rgba(0, 0, 0, 0.65);
 }
 .edge {
   display: flex;
@@ -255,7 +286,7 @@ export default function FlowsPage() {
   return (
     <div className="flow-page app-fill">
       <style>{PAGE_STYLE}</style>
-      <PageHeader title="流程" subtitle="左边选一条。右边从上往下看，长了只滚右边。确认后才生效。" />
+      <PageHeader title="流程" subtitle="左边选入库或出库。每一步写着它干什么，以及打开、关掉有什么差别。确认后才生效。" />
       {snapshotQuery.isError ? (
         <Alert type="error" showIcon message="读不到流程配置" />
       ) : snapshotQuery.isLoading || !snapshot ? (
@@ -305,7 +336,7 @@ function Lane({
     <section className="lane" aria-label={laneTitle(lane)}>
       <header className="lane-head">
         <div className="lane-title">{laneTitle(lane)}</div>
-        <p className="lane-lead">{LANE_LEAD[lane]}</p>
+        <p className="lane-lead">{LANE_LEAD}</p>
       </header>
       <div className="chart" data-testid={`${lane}-chart`}>
         {live.map((node, index) => {
@@ -377,30 +408,39 @@ function FlowBox({
     (tag) => tag.lane === lane && tag.nodeId === node.id && installed.some((card) => card.id === tag.moduleId && !card.system),
   );
   const place = (moduleId: string) => `${lane}:${node.id}:${moduleId}`;
+  const nodePlace = node.moduleId ? place(node.moduleId) : '';
+  const nodeSwitch = Boolean(own && node.moduleId && node.toggle !== false);
   return (
     <div className={off ? 'node is-off' : 'node'} data-node={node.label} data-active={off ? 'false' : 'true'}>
       <span className="node-mark" aria-hidden="true">
         {off ? '' : step}
       </span>
-      <div className="node-label">{node.label}</div>
-      {off ? <span className="node-skip">跳过</span> : null}
-      {own && node.moduleId && node.toggle !== false ? (
-        <NodeSwitch card={own} label={node.label} place={place(node.moduleId)} review={review} />
-      ) : null}
-      {tags.map((tag) => {
-        const card = installed.find((item) => item.id === tag.moduleId);
-        if (!card) return null;
-        return (
-          <TagSwitch
-            key={`${tag.lane}-${tag.nodeId}-${tag.moduleId}`}
-            tag={tag}
-            nodeLabel={node.label}
-            card={card}
-            place={place(tag.moduleId)}
-            review={review}
-          />
-        );
-      })}
+      <div className="node-main">
+        <div className="node-top">
+          <div className="node-label">{node.label}</div>
+          {off ? <span className="node-skip">跳过</span> : null}
+          {nodeSwitch && own && node.moduleId ? (
+            <NodeSwitch card={own} label={node.label} place={nodePlace} review={review} />
+          ) : null}
+        </div>
+        <p className="node-purpose">{node.purpose}</p>
+        {nodeSwitch && node.moduleId ? <EffectCopy moduleId={node.moduleId} /> : null}
+        {nodeSwitch && review.preview?.place === nodePlace ? <ConfirmHere review={review} moduleId={own?.id ?? ''} /> : null}
+        {tags.map((tag) => {
+          const card = installed.find((item) => item.id === tag.moduleId);
+          if (!card) return null;
+          return (
+            <TagSwitch
+              key={`${tag.lane}-${tag.nodeId}-${tag.moduleId}`}
+              tag={tag}
+              nodeLabel={node.label}
+              card={card}
+              place={place(tag.moduleId)}
+              review={review}
+            />
+          );
+        })}
+      </div>
     </div>
   );
 }
@@ -418,18 +458,13 @@ function NodeSwitch({
 }) {
   const on = shownEnabled(card, review.preview);
   return (
-    <>
-      <div className="node-switch">
-        <Switch
-          aria-label={label}
-          checked={on}
-          disabled={review.busy}
-          loading={review.proposingId === card.id && review.preview?.place === place}
-          onChange={(enabled) => void review.start(card.id, enabled, `${enabled ? '打开' : '关掉'}${label}`, place)}
-        />
-      </div>
-      {review.preview?.place === place ? <ConfirmHere review={review} moduleId={card.id} /> : null}
-    </>
+    <Switch
+      aria-label={label}
+      checked={on}
+      disabled={review.busy}
+      loading={review.proposingId === card.id && review.preview?.place === place}
+      onChange={(enabled) => void review.start(card.id, enabled, `${enabled ? '打开' : '关掉'}${label}`, place)}
+    />
   );
 }
 
@@ -448,9 +483,9 @@ function TagSwitch({
 }) {
   const on = shownEnabled(card, review.preview);
   return (
-    <>
-      <div className="node-switch">
-        <span>{tag.label}</span>
+    <div className="node-tag">
+      <div className="node-top">
+        <span className="node-tag-label">{tag.label}</span>
         <Switch
           aria-label={`${nodeLabel}：${tag.label}`}
           checked={on}
@@ -459,8 +494,27 @@ function TagSwitch({
           onChange={(enabled) => void review.start(card.id, enabled, `${enabled ? '打开' : '关掉'}${tag.label}`, place)}
         />
       </div>
+      <p className="node-purpose">{tag.purpose}</p>
+      <EffectCopy moduleId={tag.moduleId} />
       {review.preview?.place === place ? <ConfirmHere review={review} moduleId={card.id} /> : null}
-    </>
+    </div>
+  );
+}
+
+function EffectCopy({ moduleId }: { moduleId: string }) {
+  const copy = flowSwitchCopy(moduleId);
+  if (!copy) return null;
+  return (
+    <div className="node-effects">
+      <p className="node-effect">
+        <span className="node-effect-k">打开</span>
+        {copy.on}
+      </p>
+      <p className="node-effect">
+        <span className="node-effect-k">关掉</span>
+        {copy.off}
+      </p>
+    </div>
   );
 }
 
@@ -468,6 +522,7 @@ function ConfirmHere({ review, moduleId }: { review: ReturnType<typeof useModule
   const enabled = review.preview?.enabled ?? false;
   return (
     <ChangeConfirm
+      dialog
       text={flowResult(moduleId, enabled)}
       report={review.report}
       confirming={review.confirming}

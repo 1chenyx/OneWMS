@@ -103,6 +103,12 @@ describe('listInventorySlices', () => {
   });
 
   it('按批次跨库位加总，效期取该批已登记的日期', () => {
+    expect(page('batch').rows.map((row) => `${row.batchNo}:${row.skuCode}`)).toEqual([
+      'B1:A-1',
+      'B1:B-2',
+      'B2:A-1',
+      'DEFAULT:A-1',
+    ]);
     const b1 = page('batch').rows.filter((row) => row.batchNo === 'B1');
     expect(b1).toEqual([
       expect.objectContaining({

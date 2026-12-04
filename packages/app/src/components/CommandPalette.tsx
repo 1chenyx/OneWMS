@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Input, Modal } from 'antd';
-import { SearchOutlined } from '@ant-design/icons';
+import { BookOutlined, SearchOutlined } from '@ant-design/icons';
 import { useProfileSnapshot, useUiPages } from '../api/hooks';
 import { useAppNav } from '../app-nav';
 import type { Page } from '../app-nav';
@@ -15,6 +15,8 @@ import { face } from '../theme';
  * 浮窗分组解决「扫视」，这里解决「直达」——功能再多也不用记它在哪个大类哪一组：
  * 敲两三个字，回车进页面。候选 = 内置导航项（按模块开关过滤，规则与浮窗一致）
  * + 声明式模块页（服务端已按启用状态过滤，不再二次判断）。
+ *
+ * 使用教程不在左侧浮窗里，这里单独加一条，Ctrl+K 仍能打开。
  *
  * 匹配只做大小写不敏感的子串（label / page id / 分组名 / 大类名），
  * 不引拼音与模糊搜索库——候选总量是个页面数的量级，子串够用，
@@ -168,6 +170,7 @@ function allCandidates(
       builtin.push({ page: item.page, label: item.label, hint: item.group ?? category.label, icon: item.icon });
     }
   }
+  builtin.push({ page: 'guide', label: '使用教程', hint: '教程', icon: BookOutlined });
   const dynamic: Candidate[] = (pages ?? []).map((item) => ({
     page: item.id,
     label: item.label,

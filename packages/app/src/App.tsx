@@ -5,6 +5,7 @@ import ProductsPage from './pages/ProductsPage';
 import SkusPage from './pages/SkusPage';
 import LocationsPage from './pages/LocationsPage';
 import PartnersPage from './pages/PartnersPage';
+import OwnersPage from './pages/OwnersPage';
 import CarriersPage from './pages/CarriersPage';
 import PrintSettingsPage from './pages/PrintSettingsPage';
 import { InboundOrdersPage, OutboundOrdersPage } from './pages/OrdersPage';
@@ -12,6 +13,7 @@ import ReleasePage from './pages/ReleasePage';
 import PutawayPage from './pages/PutawayPage';
 import { LoadPage, PackPage, QcPage, ReviewPage } from './pages/StagePage';
 import WavePage from './pages/WavePage';
+import SeedPage from './pages/SeedPage';
 import PickingsPage from './pages/PickingsPage';
 import DashboardPage from './pages/DashboardPage';
 import ReportsPage from './pages/ReportsPage';
@@ -31,9 +33,11 @@ import AiConfigPage from './pages/AiConfigPage';
 import FlowsPage from './pages/FlowsPage';
 import RulesPage from './pages/RulesPage';
 import ModulesPage from './pages/ModulesPage';
+import TemplatesPage from './pages/TemplatesPage';
 import IntegrationsPage from './pages/IntegrationsPage';
 import UsersPage from './pages/UsersPage';
 import SettingsPage from './pages/SettingsPage';
+import GuidePage from './pages/GuidePage';
 import DynamicPage from './pages/DynamicPage';
 import { ChatProvider } from './chat/ChatProvider';
 import { AppNavProvider, useAppNav } from './app-nav';
@@ -46,7 +50,7 @@ import ChatDock from './components/ChatDock';
 
 /**
  * 页面注册表：内置 page key → 组件。新增内置页面：BuiltinPage 加 key →
- * nav.ts 挂到对应大类 → 这里登记组件。
+ * nav.ts 挂到对应大类 → 这里登记组件。使用教程只从顶栏进入，不写进 nav.ts。
  *
  * 类型收在 BuiltinPage 而不是开放后的 Page：漏登记一个内置页面会当场编译报错。
  * Page 自 B.6 起接纳运行时字符串（声明式模块的页面），这份穷尽性检查是
@@ -61,6 +65,7 @@ const PAGE_COMPONENTS: Record<BuiltinPage, ComponentType> = {
   skus: SkusPage,
   locations: LocationsPage,
   partners: PartnersPage,
+  owners: OwnersPage,
   carriers: CarriersPage,
   print: PrintSettingsPage,
   inbound: InboundOrdersPage,
@@ -69,6 +74,7 @@ const PAGE_COMPONENTS: Record<BuiltinPage, ComponentType> = {
   outbound: OutboundOrdersPage,
   release: ReleasePage,
   wave: WavePage,
+  seed: SeedPage,
   pickings: PickingsPage,
   review: ReviewPage,
   pack: PackPage,
@@ -87,9 +93,11 @@ const PAGE_COMPONENTS: Record<BuiltinPage, ComponentType> = {
   flows: FlowsPage,
   rules: RulesPage,
   modules: ModulesPage,
+  templates: TemplatesPage,
   integrations: IntegrationsPage,
   users: UsersPage,
   settings: SettingsPage,
+  guide: GuidePage,
 };
 
 /**
@@ -98,7 +106,7 @@ const PAGE_COMPONENTS: Record<BuiltinPage, ComponentType> = {
  * 当前页所属大类由 page 推出并高亮。
  * 分组原则见 nav.ts：看板 = 只读分析视图（运营/效期）；作业 = 高频日常运营；
  * 档案 = 基础主数据（供应商等后续挂这里）；
- * 智能助手 = AI 使用与配置；系统 = 流程、规则、模块、对接、打印设置、应用设置。刷新后落在运营看板。
+ * 智能助手 = AI 使用与配置；系统 = 流程、规则、模块、模板市场、对接、打印设置、应用设置。刷新后落在运营看板。
  * 不引路由库：state 切页够用，等页面再多再上 react-router。
  * AppNavProvider 最外层提供 navigate——AI 聊天的后置动作可从任意页面跳到
  * 目标管理页（携带一次性 initialFilter）。

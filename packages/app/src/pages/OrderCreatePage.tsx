@@ -11,6 +11,7 @@ import {
   useInventory,
   useInventoryBuckets,
   useLocations,
+  useOwners,
   usePartners,
   useProfileSnapshot,
   useSkus,
@@ -174,6 +175,8 @@ export default function OrderCreatePage({
   const snapshot = useProfileSnapshot();
   const { data: skus } = useSkus();
   const { data: partners } = usePartners();
+  const ownerOn = snapshot.data?.modules['module.owner']?.enabled === true;
+  const { data: owners } = useOwners(ownerOn);
   const { data: locations } = useLocations();
   const { data: inventory } = useInventory();
   const bucketQuery = useInventoryBuckets(direction === 'out');
@@ -181,6 +184,7 @@ export default function OrderCreatePage({
   const inbound = direction === 'in';
   const orderNoDraft = useDraftNumber(orderNumberPlace({ direction, asn: inbound && asn }));
   const [partnerCode, setPartnerCode] = useState('');
+  const [ownerCode, setOwnerCode] = useState('');
   const [note, setNote] = useState('');
   const [expectedAt, setExpectedAt] = useState('');
   const [lines, setLines] = useState<LineDraft[]>(() => [blankLine()]);
@@ -313,7 +317,13 @@ export default function OrderCreatePage({
     void applyScan(code);
   };
 
+  const activeOwners = (owners ?? []).filter((row) => row.status !== 'archived');
+
   const save = async () => {
+    if (ownerOn && !ownerCode) {
+      message.warning('先选择货主');
+      return;
+    }
     if (problems.length > 0) {
       const first = problems[0] ?? '';
       if (first.includes('不够出') || first.includes('可用只有')) message.error(first);
@@ -326,6 +336,7 @@ export default function OrderCreatePage({
       lines: kept.map((line) => toPayloadLine(line, direction, serialOn, priceOn)),
       ...(orderNo ? { orderNo } : {}),
       ...(partnerCode ? { partnerCode } : {}),
+      ...(ownerCode ? { ownerCode } : {}),
       ...(note.trim() ? { note: note.trim() } : {}),
       ...(inbound && asn ? { asn: true as const, ...(expectedAt.trim() ? { expectedAt: expectedAt.trim() } : {}) } : {}),
     };
@@ -635,6 +646,25 @@ export default function OrderCreatePage({
               }
             />
           </div>
+          {ownerOn ? (
+            <div style={{ flex: '1 1 220px', minWidth: 200 }}>
+              <Typography.Text strong>货主</Typography.Text>
+              <Select
+                showSearch
+                optionFilterProp="label"
+                aria-label="货主"
+                style={{ width: '100%', marginTop: 4 }}
+                placeholder="选择货主"
+                value={ownerCode || undefined}
+                onChange={(value) => setOwnerCode(value ?? '')}
+                options={activeOwners.map((row) => ({
+                  value: row.ownerCode,
+                  label: `${row.ownerCode} · ${row.name}`,
+                }))}
+                notFoundContent={<Typography.Text type="secondary">还没有在用的货主。到档案里的货主新建。</Typography.Text>}
+              />
+            </div>
+          ) : null}
           <div style={{ flex: '2 1 320px', minWidth: 260 }}>
             <Typography.Text strong>备注</Typography.Text>
             <Input.TextArea

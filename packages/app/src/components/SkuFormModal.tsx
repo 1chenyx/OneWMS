@@ -2,9 +2,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { App as AntApp, AutoComplete, Button, Form, Input, InputNumber, Modal, Select, Space, Switch, Typography } from 'antd';
 import type { ReactNode } from 'react';
 import type { FieldExtension } from '@one/core';
-import { useCreateSku, useGs1Bind, useNextNumber, usePackagingSet, useProducts, useProfileSnapshot, useUpdateSku } from '../api/hooks';
+import { useCreateSku, useGs1Bind, useLocations, useNextNumber, usePackagingSet, useProducts, useProfileSnapshot, useUpdateSku } from '../api/hooks';
 import { ApiError } from '../api/client';
-import type { Sku, SkuPackage } from '../api/client';
+import type { Location, Sku, SkuPackage } from '../api/client';
 import { filledCode, useSeededField } from './use-seeded-code';
 import PackageLadder, { BASE_UNIT_PRESETS, ladderToPackages, packagesToLadder } from './package-ladder';
 import { fmtPrice, fmtUnitWithPackages } from '../lib/format';
@@ -35,6 +35,12 @@ export default function SkuFormModal({
   const priceOn = snapshot.data?.modules['module.price']?.enabled === true;
   const gs1On = snapshot.data?.modules['module.gs1']?.enabled === true;
   const packagingOn = snapshot.data?.modules['module.packaging']?.enabled === true;
+  const putawayOn = snapshot.data?.modules['module.putaway']?.enabled === true;
+  const { data: locations } = useLocations();
+  const locationOptions = ((Array.isArray(locations) ? locations : []) as Location[]).map((row) => ({
+    value: row.locationCode,
+    label: row.name ? `${row.locationCode} · ${row.name}` : row.locationCode,
+  }));
   const bindGtin = useGs1Bind();
   const setPack = usePackagingSet();
   const [gtinText, setGtinText] = useState('');
@@ -239,6 +245,7 @@ export default function SkuFormModal({
       ...(sku.packageBarcodes ? { packageBarcodes: { ...sku.packageBarcodes } } : {}),
       ...(serialOn ? { serialTracked: sku.serialTracked === true } : {}),
       ...(priceOn ? { costPrice: sku.costPrice, salePrice: sku.salePrice } : {}),
+      ...(putawayOn && sku.putawayLocationCode ? { putawayLocationCode: sku.putawayLocationCode } : {}),
     };
     for (const ext of extensions) {
       const v = sku.extData[ext.key];
@@ -246,7 +253,7 @@ export default function SkuFormModal({
       values[ext.key] = ext.type === 'json' ? JSON.stringify(v) : v;
     }
     form.setFieldsValue(values);
-  }, [open, sku, form, extSignature, serialOn, priceOn, editingOwn]);
+  }, [open, sku, form, extSignature, serialOn, priceOn, putawayOn, editingOwn]);
 
   useSeededField(form, 'skuCode', open && !editing ? 'sku' : null);
 
@@ -305,6 +312,9 @@ export default function SkuFormModal({
           : {};
     const reorderPoint =
       typeof values.reorderPoint === 'number' && values.reorderPoint >= 0 ? values.reorderPoint : 0;
+    const putawayLocationCode = typeof values.putawayLocationCode === 'string' ? values.putawayLocationCode.trim() : '';
+    const putawayForUpdate = putawayOn ? { putawayLocationCode: putawayLocationCode || null } : {};
+    const putawayForCreate = putawayOn && putawayLocationCode ? { putawayLocationCode } : {};
     // 空着的价格：新建不传（不标价）；编辑传 null（清空）。模块关着整段都不下发。
     const pricePayload = priceOn
       ? editing
@@ -353,6 +363,7 @@ export default function SkuFormModal({
               : {}),
             ...(serialOn ? { serialTracked: values.serialTracked === true } : {}),
             ...pricePayload,
+            ...putawayForUpdate,
             ...attachment,
             extData,
           },
@@ -372,6 +383,7 @@ export default function SkuFormModal({
           ...(Object.keys(packageBarcodes).length > 0 ? { packageBarcodes } : {}),
           ...(serialOn && values.serialTracked === true ? { serialTracked: true } : {}),
           ...pricePayload,
+          ...putawayForCreate,
           ...attachment,
           extData: Object.keys(extData).length ? extData : undefined,
         });
@@ -618,6 +630,21 @@ export default function SkuFormModal({
             <Form.Item name="reorderPoint" label="安全库存" extra="可用量低于它就预警。留空或 0 表示不预警。">
               <InputNumber style={{ width: '100%' }} min={0} precision={0} placeholder="如 50" />
             </Form.Item>
+            {putawayOn ? (
+              <Form.Item
+                name="putawayLocationCode"
+                label="固定上架库位"
+                extra="定向上架打开后，固定库位规则优先上到这里。留空表示不指定。"
+              >
+                <Select
+                  allowClear
+                  showSearch
+                  optionFilterProp="label"
+                  placeholder="不指定"
+                  options={locationOptions}
+                />
+              </Form.Item>
+            ) : null}
             {serialOn ? (
               <Form.Item
                 className="sku-editor-span"

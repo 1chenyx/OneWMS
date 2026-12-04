@@ -96,12 +96,23 @@ export function wmsManifest(toolDefs: ToolDefinition[]): ModuleManifest {
             enum: ['strict', 'fifo', 'fefo'],
             description:
               '出库批次怎么扣，整仓同一条规则，不在出库单上单独指定。strict=严格桶（不分配，没写批次只扣 DEFAULT），fifo=先进先出，fefo=先到期先出。改这一项走 profile.propose，路径 /modules/core.wms/settings/defaultAllocation，确认后新的出库单才按新规则扣',
+            label: '批次怎么扣',
+            valueText: {
+              strict: '批次怎么扣改为严格桶。没写批次时只扣默认批次，别的批次不会被自动拿走。已经开出的单还是原来的批次。',
+              fifo: '批次怎么扣改为先进先出。先入库的批次先扣，不管哪天到期。已经开出的单还是原来的批次。',
+              fefo: '批次怎么扣改为先到期先出。先扣快过期的，没写效期的放在最后。已经开出的单还是原来的批次。',
+            },
             default: 'strict',
           },
           blockExpiredOutbound: {
             type: 'boolean',
             description:
               '过期批次出库拦截：开启后单据出库（拣货预检与发货扣减）拒绝效期早于今日的批次（今天到期=临期可出），fifo/fefo 分配自动跳过过期桶；库存调整/移库不受影响',
+            label: '过期批次不能出',
+            valueText: {
+              true: '打开过期拦截。效期早于今天的批次不能拣、不能发；今天到期的还能出。没写效期的不算过期。已经在做的单，下次拣货或发货也按这条查。',
+              false: '关掉过期拦截。过期批次可以照常拣货和发货。',
+            },
             default: false,
           },
           expiryCriticalDays: {
@@ -141,6 +152,11 @@ export function wmsManifest(toolDefs: ToolDefinition[]): ModuleManifest {
             enum: ['prefer', 'lock'],
             description:
               '出库行写了批次之后能不能换，整仓同一条规则，不在出库单上单独指定。prefer=建议，拣货可以换，库存和退货认换之后的批次；lock=锁定，只能拣这一批。没填批次的行始终不限。退货单和序列号商品始终锁定。改这一项走 profile.propose，路径 /modules/core.wms/settings/specifiedBatchConstraint',
+            label: '写了批次之后',
+            valueText: {
+              prefer: '写了批次的行改为可以换。拣货可以改。退货单和序列号商品始终不能换批次。',
+              lock: '写了批次的行改为不能换。只能按单据上写的批次出。退货单和序列号商品始终不能换批次。',
+            },
             default: 'prefer',
           },
           specifiedLocationConstraint: {
@@ -148,6 +164,11 @@ export function wmsManifest(toolDefs: ToolDefinition[]): ModuleManifest {
             enum: ['prefer', 'lock'],
             description:
               '出库行写了库位之后能不能换，整仓同一条规则，不在出库单上单独指定。prefer=建议，拣货可以换库位；lock=锁定，只能从这一库位出。没填库位的行始终不限。序列号商品始终锁定库位。改这一项走 profile.propose，路径 /modules/core.wms/settings/specifiedLocationConstraint',
+            label: '写了库位之后',
+            valueText: {
+              prefer: '写了库位的行改为可以换。拣货可以改。序列号商品始终不能换库位。',
+              lock: '写了库位的行改为不能换。只能按单据上写的库位出。序列号商品始终不能换库位。',
+            },
             default: 'prefer',
           },
           putawayCapacity: {
@@ -160,7 +181,9 @@ export function wmsManifest(toolDefs: ToolDefinition[]): ModuleManifest {
           numbering: {
             type: 'object',
             description:
-              '各处自动编号的模板。键是位置，值是模板字符串。位置：order.in 入库单、order.out 出库单、order.asn 到货预报、order.return.in 客退、order.return.out 退供、picking 拣货单、wave 波次、stocktake 盘点单、transfer 调拨单、scrap 报损单、sku 商品、product 多规格商品、partner.supplier 供应商、partner.customer 客户、location 库位、warehouse 仓库、zone 库区、lpn 托盘。模板由字面量和记号组成，必须有且只有一个序号。记号：{yyyy} 四位年、{yy} 两位年、{MM} 月、{dd} 日、{yyyyMMdd} 年月日、{seq} 或 {seq:4} 补零序号（位数 1 到 8）。写了日就每天从 1 重新计，只写到月就每月重计，只写年就每年重计，都不写就一直累加。没写的位置用内置模板。改这一项走 profile.propose。先用 wms.numbering.preview，op 用返回的 patchOp，path 用返回的 path，value 用返回的 numbering 整对象并只改用户点名的位置。确认后，新建时不填编号才按新规则生成，已经存在的编号不变。',
+              '各处自动编号的模板。键是位置，值是模板字符串。位置：order.in 入库单、order.out 出库单、order.asn 到货预报、order.return.in 客退、order.return.out 退供、picking 拣货单、wave 波次、batch 分播、stocktake 盘点单、transfer 调拨单、scrap 报损单、sku 商品、product 多规格商品、partner.supplier 供应商、partner.customer 客户、location 库位、warehouse 仓库、zone 库区、lpn 托盘、owner 货主。模板由字面量和记号组成，必须有且只有一个序号。记号：{yyyy} 四位年、{yy} 两位年、{MM} 月、{dd} 日、{yyyyMMdd} 年月日、{seq} 或 {seq:4} 补零序号（位数 1 到 8）。写了日就每天从 1 重新计，只写到月就每月重计，只写年就每年重计，都不写就一直累加。没写的位置用内置模板。改这一项走 profile.propose。先用 wms.numbering.preview，op 用返回的 patchOp，path 用返回的 path，value 用返回的 numbering 整对象并只改用户点名的位置。确认后，新建时不填编号才按新规则生成，已经存在的编号不变。',
+            label: '编号模板',
+            changeText: '编号模板改了。已经有的编号不变。之后留空的单号按新模板生成。',
             default: {},
           },
           printTemplates: {

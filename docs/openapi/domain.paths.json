@@ -73,6 +73,14 @@
   },
   {
     "method": "GET",
+    "path": "/api/batches"
+  },
+  {
+    "method": "GET",
+    "path": "/api/batches/:no"
+  },
+  {
+    "method": "GET",
     "path": "/api/carriers"
   },
   {
@@ -201,7 +209,15 @@
   },
   {
     "method": "GET",
+    "path": "/api/orders/:orderNo/putaway-plan"
+  },
+  {
+    "method": "GET",
     "path": "/api/orders/:orderNo/returnable"
+  },
+  {
+    "method": "GET",
+    "path": "/api/owners"
   },
   {
     "method": "GET",
@@ -305,6 +321,14 @@
   },
   {
     "method": "GET",
+    "path": "/api/templates"
+  },
+  {
+    "method": "GET",
+    "path": "/api/templates/:id"
+  },
+  {
+    "method": "GET",
     "path": "/api/transfers"
   },
   {
@@ -398,6 +422,18 @@
   {
     "method": "POST",
     "path": "/api/backups/:name/restore"
+  },
+  {
+    "method": "POST",
+    "path": "/api/batches"
+  },
+  {
+    "method": "POST",
+    "path": "/api/batches/:no/cancel"
+  },
+  {
+    "method": "POST",
+    "path": "/api/batches/:no/pick"
   },
   {
     "method": "POST",
@@ -522,6 +558,18 @@
   {
     "method": "POST",
     "path": "/api/orders/:orderNo/transition"
+  },
+  {
+    "method": "POST",
+    "path": "/api/owners"
+  },
+  {
+    "method": "POST",
+    "path": "/api/owners/:ownerCode/archive"
+  },
+  {
+    "method": "POST",
+    "path": "/api/owners/assign"
   },
   {
     "method": "POST",
@@ -734,6 +782,10 @@
   {
     "method": "PUT",
     "path": "/api/locations/:locationCode"
+  },
+  {
+    "method": "PUT",
+    "path": "/api/owners/:ownerCode"
   },
   {
     "method": "PUT",

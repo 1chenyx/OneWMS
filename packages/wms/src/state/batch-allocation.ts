@@ -26,6 +26,7 @@ export function expandAllocatedLines(
   }[],
   strategy: 'fifo' | 'fefo',
   blockExpired: boolean,
+  ownerId = '',
 ): {
   skuCode: string;
   quantity: number;
@@ -46,7 +47,7 @@ export function expandAllocatedLines(
     const loc = resolveLocation(ws, l.locationCode);
 
     const { parts, remaining } = allocateFromBuckets(
-      ws.inventory.batchesOf(sku.id, loc.locationId),
+      ws.inventory.batchesOf(sku.id, loc.locationId, ownerId),
       l.quantity,
       strategy,
       blockExpired,

@@ -3,6 +3,7 @@ import { readWmsSettings } from '../config/wms-settings.js';
 import { bucketLabel, codeOfLocation, isExpired, QTY_EPS, quantizeQty } from './inventory-policy.js';
 import { ExpiredBatchError, InsufficientStockError, StockHeldError, StockReservedError } from '../errors.js';
 import { assertLooseEnough } from './lpn-policy.js';
+import { ownerIdOf } from './owner-policy.js';
 import { coverLinesWithPallets, type PalletPiece } from './pallet-pick.js';
 
 /**
@@ -24,6 +25,8 @@ export interface OutboundBucketLine {
   readonly locationId: string;
   readonly batchNo: string;
   readonly quantity: number;
+  /** 货主。缺省未归属。模块关着时库存都在这一桶。 */
+  readonly ownerId?: string;
   /** 这次按整托带走的件数。散货校验只看剩下的数量。 */
   readonly lpnCovered?: number;
 }
@@ -56,7 +59,8 @@ export function assertOnHand(
       codeOfLocation(ws, line.locationId),
       line.batchNo,
     );
-    const onHand = ws.inventory.quantityOf(line.skuId, line.locationId, line.batchNo);
+    const ownerId = ownerIdOf(line.ownerId);
+    const onHand = ws.inventory.quantityOf(line.skuId, line.locationId, line.batchNo, ownerId);
     if (onHand + QTY_EPS < line.quantity) {
       throw new InsufficientStockError(label, -line.quantity, onHand);
     }
@@ -73,24 +77,28 @@ export function assertOnHand(
         onHand,
       });
     }
-    const reserved = ws.inventory.reservedOf(line.skuId, line.locationId, line.batchNo, except);
+    const reserved = ws.inventory.reservedOf(line.skuId, line.locationId, line.batchNo, except, ownerId);
     if (onHand - reserved + QTY_EPS < line.quantity) {
       throw new StockReservedError(label, line.quantity, onHand, reserved);
     }
   }
   if (!opts.hold) return;
-  const needBySku = new Map<string, number>();
+  const needByOwner = new Map<string, { skuId: string; ownerId: string; need: number }>();
   for (const line of lines) {
-    needBySku.set(line.skuId, (needBySku.get(line.skuId) ?? 0) + line.quantity);
+    const ownerId = ownerIdOf(line.ownerId);
+    const key = `${ownerId}\u0000${line.skuId}`;
+    const prev = needByOwner.get(key);
+    if (prev) prev.need += line.quantity;
+    else needByOwner.set(key, { skuId: line.skuId, ownerId, need: line.quantity });
   }
-  for (const [skuId, need] of needBySku) {
-    const total = ws.inventory.totalOf(skuId);
-    const held = ws.inventory.heldOf(skuId);
+  for (const { skuId, ownerId, need } of needByOwner.values()) {
+    const total = ws.inventory.totalOf(skuId, ownerId);
+    const held = ws.inventory.heldOf(skuId, ownerId);
     const skuCode = ws.skus.byId(skuId)?.skuCode ?? skuId;
     if (total - held + QTY_EPS < need) {
       throw new StockHeldError(skuCode, need, total, held);
     }
-    const reserved = ws.inventory.reservedOfSku(skuId, except);
+    const reserved = ws.inventory.reservedOfSku(skuId, except, ownerId);
     if (total - held - reserved + QTY_EPS < need) {
       throw new StockReservedError(skuCode, need, total, reserved, held);
     }

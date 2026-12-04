@@ -3,6 +3,7 @@ import { integrationApi } from './integrations-api';
 import { memoryApi } from './memory-api';
 import { profileApi } from './profile-api';
 import { settingsApi } from './settings-api';
+import { templatesApi } from './templates-api';
 import { uiApi } from './ui-api';
 import { wmsApi } from './wms-api';
 
@@ -18,6 +19,7 @@ export const api = {
   ...memoryApi,
   ...uiApi,
   ...integrationApi,
+  ...templatesApi,
 };
 
 export { ApiError } from './request';
@@ -136,6 +138,7 @@ export type {
   NumberingView,
   Order,
   OrderLine,
+  Owner,
   ReplenishmentSuggestion,
   ReportCatalog,
   ReportDraft,
@@ -153,6 +156,9 @@ export type {
   WaveDetail,
   WaveSummary,
   WaveWalkLine,
+  BatchDetail,
+  BatchSummary,
+  BatchWalkLine,
   PickingLine,
   Sku,
   SkuPackage,

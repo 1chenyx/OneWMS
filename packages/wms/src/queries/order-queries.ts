@@ -47,6 +47,9 @@ export interface OrderWithLines extends OrderRecord {
   carrierName?: string;
   /** 运单号。没有时不出现 */
   waybillNo?: string;
+  /** 货主。没记货主时不出现 */
+  ownerCode?: string;
+  ownerName?: string;
 }
 
 /** 明细行联查：skuId → skuCode/name/unit + partnerId → 编码/名称（经视图 API，不碰 SQL） */
@@ -77,6 +80,7 @@ export function withOrderLines(ws: WmsWorkspace, order: OrderRecord): OrderWithL
   const source = order.returnOfOrderId ? ws.orders.byId(order.returnOfOrderId) : undefined;
   const shipment = ws.carriers.byOrderId(order.id);
   const carrier = shipment?.carrierId ? ws.carriers.carrierById(shipment.carrierId) : undefined;
+  const owner = order.ownerId ? ws.owners.byId(order.ownerId) : undefined;
   return {
     ...order,
     lines,
@@ -85,6 +89,7 @@ export function withOrderLines(ws: WmsWorkspace, order: OrderRecord): OrderWithL
     returnOfOrderNo: source?.orderNo ?? null,
     ...(carrier ? { carrierCode: carrier.carrierCode, carrierName: carrier.name } : {}),
     ...(shipment?.waybillNo ? { waybillNo: shipment.waybillNo } : {}),
+    ...(owner ? { ownerCode: owner.ownerCode, ownerName: owner.name } : {}),
   };
 }
 

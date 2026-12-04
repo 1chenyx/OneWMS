@@ -39,6 +39,7 @@ function snapshot(): ProfileSnapshot {
     modules: {
       'core.wms': { enabled: true, version: '0.1.0' },
       'module.asn': { enabled: true, version: '0.1.0' },
+      'module.release': { enabled: true, version: '0.1.0' },
       'module.qc': { enabled: true, version: '0.1.0' },
       'module.putaway': { enabled: true, version: '0.1.0' },
       'module.wave': { enabled: true, version: '0.1.0' },
@@ -114,6 +115,7 @@ describe('流程页', () => {
     expect(screen.getByRole('button', { name: /出库/ })).not.toHaveAttribute('aria-current');
     expect(chartNodes('inbound').map((node) => node.label)).toEqual(['建单', '预报', '收货', '质检', '上架', '完成']);
     expect(chartNodes('inbound').every((node) => node.active === 'true')).toBe(true);
+    expect(screen.getByText('货还没到，先登记预计到货。')).toBeInTheDocument();
     expect(document.querySelector('[data-testid="outbound-chart"]')).not.toBeInTheDocument();
     expect(screen.getByRole('switch', { name: '预报' })).toBeChecked();
     expect(screen.getByRole('switch', { name: '质检' })).toBeChecked();
@@ -125,6 +127,7 @@ describe('流程页', () => {
     expect(document.querySelector('[data-testid="inbound-chart"]')).not.toBeInTheDocument();
     expect(chartNodes('outbound').map((node) => node.label)).toEqual([
       '建单',
+      '释放',
       '波次',
       '拣货',
       '已拣货',
@@ -134,6 +137,8 @@ describe('流程页', () => {
       '发货',
       '完成',
     ]);
+    expect(screen.getByText(/可用库存够不够发整张单/)).toBeInTheDocument();
+    expect(screen.getByText(/新出库单不再等放行/)).toBeInTheDocument();
     expect(screen.getByRole('switch', { name: '波次' })).toBeChecked();
     expect(screen.getByRole('switch', { name: /^拣货$/ })).toBeChecked();
     expect(screen.getByRole('switch', { name: '复核' })).toBeChecked();
@@ -183,9 +188,10 @@ describe('流程页', () => {
     expect(chartNodes('inbound').find((node) => node.label === '预报')?.active).toBe('false');
     const bypass = document.querySelector('[data-testid="inbound-chart"] [data-from="建单"][data-to="收货"]');
     expect(bypass?.querySelector('[data-node="预报"]')).toBeTruthy();
-    const bar = await screen.findByRole('region', { name: '确认这次修改' });
-    expect(bar).toHaveTextContent('关掉后，从建单直接到收货');
-    expect(bar).toHaveTextContent('已经做完的单据不变');
+    const dialog = await screen.findByRole('dialog', { name: '请确认这次修改' });
+    expect(screen.queryByRole('region', { name: '确认这次修改' })).not.toBeInTheDocument();
+    expect(dialog).toHaveTextContent('关掉后，从建单直接到收货');
+    expect(dialog).toHaveTextContent('已经做完的单据不变');
 
     await applyReady();
     await user.click(screen.getByRole('button', { name: '查看细节' }));
@@ -218,7 +224,7 @@ describe('流程页', () => {
     const bypass = document.querySelector('[data-testid="outbound-chart"] [data-from="波次"][data-to="复核"]');
     expect(bypass?.querySelector('[data-node="拣货"]')).toBeTruthy();
     expect(bypass?.querySelector('[data-node="已拣货"]')).toBeTruthy();
-    expect(await screen.findByRole('region', { name: '确认这次修改' })).toHaveTextContent('关掉后，跳过拣货和已拣货');
+    expect(await screen.findByRole('dialog', { name: '请确认这次修改' })).toHaveTextContent('关掉后，跳过拣货和已拣货');
   });
 
   it('撤销后预报回到主路径', async () => {
@@ -237,6 +243,6 @@ describe('流程页', () => {
     expect(harness.confirmMock).not.toHaveBeenCalled();
     expect(chartNodes('inbound').find((node) => node.label === '预报')?.active).toBe('true');
     expect(document.querySelector('[data-from="建单"][data-to="收货"]')).not.toBeInTheDocument();
-    expect(screen.queryByRole('region', { name: '确认这次修改' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('dialog', { name: '请确认这次修改' })).not.toBeInTheDocument();
   });
 });

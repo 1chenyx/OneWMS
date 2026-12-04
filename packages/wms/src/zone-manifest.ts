@@ -38,6 +38,9 @@ export function zoneManifest(toolDefs: ToolDefinition[]): ModuleManifest {
             },
             description:
               '这个工作区启用哪些库区分类。词表固定：receiving 收货区、qc 质检区、storage 存货区、picking 拣货区、staging 暂存区、shipping 发货区、return 退货区、defective 不良品区。缺省八种都启用。空数组表示一种都不启用。关掉某一种后不能再新建这种库区，原来的库区还在，但不再限制收货、上架或发货；还开着的分类仍按各自规则限制。未分区和 DEFAULT 始终不限制。改这一项走 profile.propose，路径 /modules/module.zone/settings/enabledKinds，值是整份字符串数组。键还不存在时用 add，已经有了用 replace。确认后生效。',
+            label: '库区分类',
+            changeText: '启用的库区分类改了。勾上的可以新建，并按分类限制库位。没勾的不能再新建，也不再限制作业。已经建好的库区还在。',
+            itemText: Object.fromEntries(ZONE_KINDS.map((kind) => [kind.id, kind.label])),
             default: ZONE_KINDS.map((kind) => kind.id),
           },
         },

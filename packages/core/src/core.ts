@@ -76,6 +76,7 @@ export class OneCore {
       // 它只在 install 成功后才被调用，那时构造早已完成。
       (workspaceId) => syncDynTools(this.#bus, dyn, this.#modules.installedDynRecords(workspaceId)),
     );
+    this.#profile.useModuleCatalog((id) => this.#modules.getManifest(id));
     this.sync = new SyncService(nodeId, this.#oplog, this.#profile);
     this.migration = new MigrationService(nodeId, this.#oplog, this.#profile);
     // 慢通道工具（M4）：AI 提议配置变更的唯一入口；confirm/reject 不注册——

@@ -28,7 +28,7 @@ export interface InstalledModule {
 export interface ModulePreview {
   moduleId: string;
   enabled: boolean;
-  /** 确认条贴在哪一处，流程页用「泳道:方块:模块」 */
+  /** 预览记在哪一处。流程页用「泳道:方块:模块」，确认在弹窗里。模块页的确认条仍贴在这一处。 */
   place: string;
   /** 参数表单的确认文案。缺省时页面仍按开关结果写。 */
   text?: string;

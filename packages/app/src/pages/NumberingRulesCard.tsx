@@ -107,7 +107,7 @@ export default function NumberingRulesCard({
       <style>{STYLE}</style>
       <h3>编号规则</h3>
       <p className="rules-note">
-        每一处一张模板。新建时先填好下一号，可以改。留空则保存时再按这里生成。确认后才生效，也可以让助手设计。
+        每一处一张模板，决定单号留空时下一张长什么样。新建时先填好下一号，可以改。留空则保存时再按这里生成。已经有的编号不变。确认后才生效。
       </p>
       {(['作业', '档案'] as const).map((group) => (
         <div key={group}>
@@ -147,6 +147,7 @@ export default function NumberingRulesCard({
       </div>
       {rules.preview ? (
         <ChangeConfirm
+          dialog
           text={rules.preview.text}
           report={rules.report}
           confirming={rules.confirming}

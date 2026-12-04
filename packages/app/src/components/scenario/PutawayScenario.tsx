@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Button, Space, Table, Tag, Typography } from 'antd';
 import { ApiError } from '../../api/client';
-import { useOrderDetail, usePutawayOrder } from '../../api/hooks';
+import { useOrderDetail, useProfileSnapshot, usePutawayOrder, usePutawayPlan } from '../../api/hooks';
 import { fmtQty } from '../../lib/format';
 import { ResultBanner, ScanStep, StepBar, scenarioById, useBeeper, useScenarioSettings } from './shared';
 
@@ -26,7 +26,10 @@ export default function PutawayScenario() {
   const [locationCode, setLocationCode] = useState<string | null>(null);
   const [banner, setBanner] = useState<Banner | null>(null);
 
+  const snapshot = useProfileSnapshot();
+  const directed = snapshot.data?.modules['module.putaway']?.settings?.directed === true;
   const orderQ = useOrderDetail(orderNo);
+  const plan = usePutawayPlan(directed ? orderNo : null);
   const putaway = usePutawayOrder();
 
   const order = orderQ.data;
@@ -41,13 +44,15 @@ export default function PutawayScenario() {
 
   const confirm = async () => {
     if (!order) return;
-    const targets = locationCode
-      ? lines.map((l) => ({
-          skuCode: l.skuCode,
-          batchNo: l.batchNo,
-          toLocationCode: l.locationCode || locationCode,
-        }))
-      : undefined;
+    const targets = directed
+      ? undefined
+      : locationCode
+        ? lines.map((l) => ({
+            skuCode: l.skuCode,
+            batchNo: l.batchNo,
+            toLocationCode: l.locationCode || locationCode,
+          }))
+        : undefined;
     try {
       const r = await putaway.mutateAsync({ orderNo: order.orderNo, targets });
       const moved = r.movedLines?.length ?? 0;
@@ -63,7 +68,7 @@ export default function PutawayScenario() {
     }
   };
 
-  const step = !order ? 0 : !locationCode ? 1 : 2;
+  const step = !order ? 0 : directed || locationCode ? 2 : 1;
 
   return (
     <div>
@@ -87,15 +92,21 @@ export default function PutawayScenario() {
             {!ready ? <Typography.Text type="warning">只有已收货的入库单能上架</Typography.Text> : null}
           </Space>
 
-          <ScanStep
-            label="扫目标库位（整单归到这一个位；不扫则按行上已写的目标）"
-            placeholder="A-01-02 或扫托盘号"
-            onScan={(v) => {
-              setBanner(null);
-              setLocationCode(v.trim());
-            }}
-          />
-          {locationCode ? <Tag color="blue">目标：{locationCode}</Tag> : null}
+          {directed ? (
+            <Typography.Paragraph type="secondary">
+              已打开系统指定库位。确认后按规则归位，不用再扫目标库位。
+            </Typography.Paragraph>
+          ) : (
+            <ScanStep
+              label="扫目标库位（整单归到这一个位；不扫则按行上已写的目标）"
+              placeholder="A-01-02 或扫托盘号"
+              onScan={(v) => {
+                setBanner(null);
+                setLocationCode(v.trim());
+              }}
+            />
+          )}
+          {!directed && locationCode ? <Tag color="blue">目标：{locationCode}</Tag> : null}
 
           <Table
             size="small"
@@ -110,7 +121,13 @@ export default function PutawayScenario() {
               {
                 title: '归到',
                 width: 130,
-                render: (_: unknown, l: (typeof lines)[number]) => l.locationCode || locationCode || <Tag>收货库位</Tag>,
+                render: (_: unknown, l: (typeof lines)[number]) => {
+                  if (!directed) return l.locationCode || locationCode || <Tag>收货库位</Tag>;
+                  const hit = plan.data?.suggestions.find(
+                    (row) => row.skuCode === l.skuCode && row.batchNo === (l.batchNo || 'DEFAULT'),
+                  );
+                  return hit?.toLocationCode || <Tag>计算中</Tag>;
+                },
               },
             ]}
           />

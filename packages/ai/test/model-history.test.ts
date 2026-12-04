@@ -104,6 +104,24 @@ describe('frameForModel', () => {
     expect(text).toContain('库存不足');
   });
 
+  it('最新列表不把内部 id 和空字段送进任务框', () => {
+    const text = frame([
+      user('查库存'),
+      results({
+        skuId: 'internal',
+        skuCode: 'A-1',
+        name: '螺丝',
+        batchExpiryDate: null,
+        quantity: 5,
+        holdId: 'h1',
+      }),
+    ]);
+    expect(text).toContain('"skuCode":"A-1"');
+    expect(text).toContain('"holdId":"h1"');
+    expect(text).not.toContain('internal');
+    expect(text).not.toContain('batchExpiryDate');
+  });
+
   it('近处的单次结果超过上限就截断', () => {
     const payload = { note: 'x'.repeat(TOOL_RESULT_CHAR_BUDGET) };
     const text = frame([user('只这一问'), results(payload)]);

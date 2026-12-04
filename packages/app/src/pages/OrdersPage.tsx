@@ -167,6 +167,7 @@ export default function OrdersPage({ direction }: { direction: 'in' | 'out' }) {
   };
 
   const priceOn = snapshot.data?.modules['module.price']?.enabled === true;
+  const ownerOn = snapshot.data?.modules['module.owner']?.enabled === true;
   const showAmount = priceOn || visibleOrders.some((order) => orderAmount(order.lines) != null);
   const columns: ColumnsType<Order> = [
     {
@@ -249,6 +250,27 @@ export default function OrdersPage({ direction }: { direction: 'in' | 'out' }) {
           <Typography.Text type="secondary">-</Typography.Text>
         ),
     },
+    ...(ownerOn
+      ? [
+          {
+            title: '货主',
+            key: 'owner',
+            render: (_: unknown, r: Order) =>
+              r.ownerCode ? (
+                <span>
+                  {r.ownerName ?? r.ownerCode}
+                  {r.ownerName ? (
+                    <Typography.Text type="secondary" style={{ marginLeft: 6, fontSize: 12 }}>
+                      {r.ownerCode}
+                    </Typography.Text>
+                  ) : null}
+                </span>
+              ) : (
+                <Typography.Text type="secondary">未归属</Typography.Text>
+              ),
+          },
+        ]
+      : []),
     ...(showAmount
       ? [
           {
@@ -301,6 +323,10 @@ export default function OrdersPage({ direction }: { direction: 'in' | 'out' }) {
         const canWave =
           waveOn && r.direction === 'out' && (r.state === 'created' || r.state === 'released') && nexts.includes('waved');
         const canOpenWave = waveOn && r.direction === 'out' && r.state === 'waved';
+        const seedOn = moduleOn('module.batchpick');
+        const canSeed =
+          seedOn && r.direction === 'out' && (r.state === 'created' || r.state === 'released') && nexts.includes('batched');
+        const canOpenSeed = seedOn && r.direction === 'out' && r.state === 'batched';
         const canGoPick =
           pickingOn &&
           r.direction === 'out' &&
@@ -316,11 +342,11 @@ export default function OrdersPage({ direction }: { direction: 'in' | 'out' }) {
           ? settingState(snapshot.data, 'outboundDecreaseState', 'shipped')
           : 'shipped';
         const canCancel = nexts.includes('canceled');
-        let flowNexts = nexts.filter((to) => !['putaway', 'inspected', 'qc_failed', 'waved', 'reviewed', 'packed', 'loaded', 'canceled', 'released'].includes(to));
+        let flowNexts = nexts.filter((to) => !['putaway', 'inspected', 'qc_failed', 'waved', 'batched', 'reviewed', 'packed', 'loaded', 'canceled', 'released'].includes(to));
         if (canQc || (putawayOn && (r.state === 'received' || r.state === 'inspected'))) {
           flowNexts = flowNexts.filter((to) => to !== 'done');
         }
-        if (canRelease || canWave || canOpenWave || canGoPick || canReview || canPack || canLoad) {
+        if (canRelease || canWave || canOpenWave || canSeed || canOpenSeed || canGoPick || canReview || canPack || canLoad) {
           flowNexts = flowNexts.filter((to) => to !== 'picking' && to !== 'picked' && to !== shipState && to !== 'done');
         }
         const showReturn = canStartReturn(snapshot.data, r);
@@ -333,6 +359,8 @@ export default function OrdersPage({ direction }: { direction: 'in' | 'out' }) {
           !canRelease &&
           !canWave &&
           !canOpenWave &&
+          !canSeed &&
+          !canOpenSeed &&
           !canReview &&
           !canPack &&
           !canLoad &&
@@ -375,7 +403,7 @@ export default function OrdersPage({ direction }: { direction: 'in' | 'out' }) {
               </Tooltip>
             ) : null}
             {canRelease ? (
-              <Tooltip title="到释放页看可承诺量。够了才放行，不够就继续等。">
+              <Tooltip title="到释放页看库存够不够发整张单。够了才放行，不够就继续等。">
                 <Button size="small" type="primary" ghost style={{ marginRight: 8 }} onClick={() => navigate('release', { orderNo: r.orderNo })}>
                   去释放
                 </Button>
@@ -392,6 +420,20 @@ export default function OrdersPage({ direction }: { direction: 'in' | 'out' }) {
               <Tooltip title="这张单已经在某个波次里。拣货要整波一起做。">
                 <Button size="small" type="primary" ghost style={{ marginRight: 8 }} onClick={() => navigate('wave', { orderNo: r.orderNo })}>
                   看波次
+                </Button>
+              </Tooltip>
+            ) : null}
+            {canSeed ? (
+              <Tooltip title="到分播页勾上要一起播种的单。按勾选顺序分格口，边拣边分。">
+                <Button size="small" style={{ marginRight: 8 }} onClick={() => navigate('seed', { orderNo: r.orderNo })}>
+                  去分播
+                </Button>
+              </Tooltip>
+            ) : null}
+            {canOpenSeed ? (
+              <Tooltip title="这张单已经在某个分播批次里。拣货要整批一起做。">
+                <Button size="small" type="primary" ghost style={{ marginRight: 8 }} onClick={() => navigate('seed', { orderNo: r.orderNo })}>
+                  看分播
                 </Button>
               </Tooltip>
             ) : null}

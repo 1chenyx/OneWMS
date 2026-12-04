@@ -6,7 +6,7 @@ import { def, type WorkspaceResolver } from './tool-def.js';
 import { assertCanTrack, rejectSerialTrackedWhenOff } from '../state/serial-policy.js';
 import { normalizePrice, rejectSkuPricesWhenOff } from '../state/price-policy.js';
 import { allocateCode } from '../numbering/allocate.js';
-import { QTY_EPS } from '../state/inventory-policy.js';
+import { QTY_EPS, resolveLocation } from '../state/inventory-policy.js';
 import {
   assertBarcodeFree,
   normalizeBarcode,
@@ -43,6 +43,7 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
     serialTracked?: boolean;
     costPrice?: number | null;
     salePrice?: number | null;
+    putawayLocationCode?: string;
     productCode?: string;
     variantAttrs?: Record<string, string>;
     extData?: Record<string, unknown>;
@@ -103,6 +104,10 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
             '规格组合（可选，多规格）：维度名→取值，如 {"颜色":"红","尺码":"S"}；须与商品 specDims 对齐，同商品下组合唯一',
         },
         extData: { type: 'object', description: '扩展字段键值对（字段注册表声明的自定义字段）' },
+        putawayLocationCode: {
+          type: 'string',
+          description: '固定上架库位编码（可选）。定向上架的固定库位规则用它。',
+        },
       },
       required: ['name'],
     },
@@ -147,6 +152,7 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
         ...(packageBarcodes && Object.keys(packageBarcodes).length > 0 ? { packageBarcodes } : {}),
         ...(params.serialTracked === true ? { serialTracked: true } : {}),
         ...prices,
+        ...putawayLocationField(ws, params.putawayLocationCode, Object.hasOwn(params, 'putawayLocationCode')),
         ...(attach
           ? {
               productId: attach.product.id,
@@ -181,6 +187,7 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
     serialTracked?: boolean;
     costPrice?: number | null;
     salePrice?: number | null;
+    putawayLocationCode?: string | null;
     productCode?: string;
     variantAttrs?: Record<string, string>;
     extData?: Record<string, unknown>;
@@ -240,6 +247,10 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
             '新的规格组合（可选，多规格）：维度名→取值。沿用现挂商品时不传 = 不改组合；换挂到别的商品必须重新给（目标商品无维度则自动清空旧组合）',
         },
         extData: { type: 'object', description: '新的扩展字段（可选，整体替换）' },
+        putawayLocationCode: {
+          type: 'string',
+          description: '固定上架库位编码（可选）。传空串清空。定向上架的固定库位规则用它。',
+        },
       },
       required: ['skuCode'],
     },
@@ -295,6 +306,7 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
         ...(packageBarcodes !== undefined ? { packageBarcodes } : {}),
         ...(Object.hasOwn(params, 'serialTracked') ? { serialTracked: params.serialTracked } : {}),
         ...prices,
+        ...putawayLocationField(ws, params.putawayLocationCode, Object.hasOwn(params, 'putawayLocationCode')),
         ...(attach
           ? {
               productId: attach.product.id,
@@ -450,6 +462,17 @@ export function createSkuTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
  * 成本价 / 售价进事件的那一块。
  * 创建时 null 当成没写（不落键）。更新时 null 要留下，投影才清得掉。
  */
+function putawayLocationField(
+  ws: Parameters<typeof resolveLocation>[0],
+  code: string | null | undefined,
+  present: boolean,
+): { putawayLocationId?: string | null } {
+  if (!present) return {};
+  const trimmed = typeof code === 'string' ? code.trim() : '';
+  if (!trimmed) return { putawayLocationId: null };
+  return { putawayLocationId: resolveLocation(ws, trimmed).locationId };
+}
+
 function skuPricePatch(
   params: { costPrice?: number | null; salePrice?: number | null },
   keepNull: boolean,

@@ -75,6 +75,8 @@ export function stagePage(lane: Lane, state: string, modules: ModuleFlags): Page
         : on(modules, 'module.picking')
           ? 'pickings'
           : 'outbound';
+    case 'batched':
+      return on(modules, 'module.batchpick') ? 'seed' : 'outbound';
     case 'picking':
       return 'pickings';
     case 'picked':

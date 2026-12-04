@@ -41,6 +41,8 @@ export interface Sku {
   costPrice?: number;
   /** 标准售价，按基本单位。缺省 = 没标价 */
   salePrice?: number;
+  /** 固定上架库位。没指定时不出现 */
+  putawayLocationCode?: string;
   /** 所属商品编码（多规格 SPU）。null / 缺省 = 没挂商品（独立、单规格 SKU） */
   productCode?: string | null;
   /** 规格组合，如 { 颜色: '红', 尺码: 'S' }。null / 缺省 = 无规格 */
@@ -120,6 +122,9 @@ export interface Order {
   waybillNo?: string;
   /** 释放优先级。1 最先。订单释放关着且没填时不出现 */
   priority?: number;
+  /** 货主。多货主关着或未归属时不出现 */
+  ownerCode?: string;
+  ownerName?: string;
   createdAt: string;
   updatedAt: string;
   lines: OrderLine[];
@@ -245,6 +250,41 @@ export interface WaveDetail {
   walk: WaveWalkLine[];
 }
 
+export interface BatchSummary {
+  id: string;
+  batchNo: string;
+  /** open 待分播 / picking 已生成拣货单 / canceled 已取消 */
+  state: string;
+  note: string | null;
+  pickingNo: string | null;
+  orderNos: string[];
+  binCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BatchWalkLine {
+  locationCode: string;
+  skuCode: string;
+  skuName: string;
+  unit: string | null;
+  batchNo: string;
+  quantity: number;
+  orders: { orderNo: string; binNo: number; quantity: number }[];
+}
+
+export interface BatchDetail {
+  id: string;
+  batchNo: string;
+  state: string;
+  note: string | null;
+  pickingNo: string | null;
+  createdAt: string;
+  updatedAt: string;
+  orders: { orderId: string; orderNo: string; state: string; partnerName: string | null; binNo: number }[];
+  walk: BatchWalkLine[];
+}
+
 export interface PickingLine {
   id: string;
   orderId: string;
@@ -315,6 +355,7 @@ export interface DashboardWorkload {
   outboundOpen: number;
   pickingOpen: number;
   waveOpen: number;
+  batchOpen: number;
   stocktakeOpen: number;
   transferOpen: number;
   transferInTransit: number;
@@ -408,6 +449,8 @@ export interface InventoryRow {
   costPrice?: number;
   /** 库存金额 = 余量 × 成本价。没标价时不出现 */
   stockValue?: number;
+  /** 货主编码。多货主关着或未归属时不出现 */
+  ownerCode?: string;
 }
 
 /** 库存页视角。按库位 / 批次 / 仓库，或按 SKU 但带了维度筛选。 */
@@ -435,6 +478,8 @@ export interface InventorySliceRow {
   batchExpiryDate?: string | null;
   warehouseCode?: string | null;
   warehouseName?: string | null;
+  /** 货主编码。多货主关着或未归属时不出现 */
+  ownerCode?: string;
   details: InventorySliceDetail[];
 }
 
@@ -452,6 +497,8 @@ export interface InventoryBucketRow {
   batchNo: string;
   batchExpiryDate: string | null;
   quantity: number;
+  /** 货主编码。未归属时不出现 */
+  ownerCode?: string;
 }
 
 /** 库存流水行（GET /api/inventory/ledger；append-only 真相层，倒序） */
@@ -477,6 +524,8 @@ export interface Hold {
   quantity: number;
   reason: string;
   createdAt: string;
+  /** 货主编码。未归属时不出现 */
+  ownerCode?: string;
 }
 
 /** 库位（GET /api/locations。未分仓时仓库字段为空；DEFAULT 虚拟桶不在列） */
@@ -619,6 +668,17 @@ export interface Shipment {
   packageCount: number | null;
   grossWeight: number | null;
   tracks: ShipmentTrack[];
+}
+
+/** 货主（GET /api/owners）。多货主关着时这个接口会拒绝。 */
+export interface Owner {
+  id: string;
+  ownerCode: string;
+  name: string;
+  note: string | null;
+  status: 'active' | 'archived';
+  createdAt: string;
+  updatedAt: string;
 }
 
 /** 仓库（GET /api/warehouses）。库位的上一层，不是库存桶。 */
@@ -921,11 +981,12 @@ function products(query?: {
 }
 
 /** 库存汇总。不传 limit 时是全量数组；传入 limit 时带 hasReserved。 */
-function inventory(query?: { q?: string; skuCode?: string; lowOnly?: boolean }): Promise<InventoryRow[]>;
+function inventory(query?: { q?: string; skuCode?: string; lowOnly?: boolean; ownerCode?: string }): Promise<InventoryRow[]>;
 function inventory(query: {
   q?: string;
   skuCode?: string;
   lowOnly?: boolean;
+  ownerCode?: string;
   limit: number;
   offset?: number;
 }): Promise<InventoryListPage>;
@@ -933,6 +994,7 @@ function inventory(query?: {
   q?: string;
   skuCode?: string;
   lowOnly?: boolean;
+  ownerCode?: string;
   limit?: number;
   offset?: number;
 }): Promise<InventoryRow[] | InventoryListPage> {
@@ -940,6 +1002,7 @@ function inventory(query?: {
   if (query?.q) params.set('q', query.q);
   if (query?.skuCode) params.set('skuCode', query.skuCode);
   if (query?.lowOnly) params.set('lowOnly', '1');
+  if (query?.ownerCode) params.set('ownerCode', query.ownerCode);
   writePage(params, query);
   const qs = params.toString();
   return request<InventoryRow[] | InventoryListPage>(qs ? `/api/inventory?${qs}` : '/api/inventory');
@@ -1136,6 +1199,8 @@ export const wmsApi = {
     /** 挂到商品下（多规格）；与 variantAttrs 一起给，skuCode 留空则自动生成 `商品码-取值` */
     productCode?: string;
     variantAttrs?: Record<string, string>;
+    /** 固定上架库位。不传 = 不指定 */
+    putawayLocationCode?: string;
     extData?: Record<string, unknown>;
   }) =>
     request<{
@@ -1170,6 +1235,8 @@ export const wmsApi = {
       productCode?: string;
       /** 只改规格组合时可单独传（沿用现挂商品） */
       variantAttrs?: Record<string, string>;
+      /** 不传 = 不改，null 或空串 = 清空 */
+      putawayLocationCode?: string | null;
       extData?: Record<string, unknown>;
     },
   ) =>
@@ -1295,6 +1362,23 @@ export const wmsApi = {
       `/api/waves/${encodeURIComponent(waveNo)}/pick`,
       { method: 'POST', body: JSON.stringify({}) },
     ),
+  batches: () => request<BatchSummary[]>('/api/batches'),
+  batch: (batchNo: string) => request<BatchDetail>(`/api/batches/${encodeURIComponent(batchNo)}`),
+  createBatch: (body: { orderNos: string[]; note?: string; batchNo?: string }) =>
+    request<{ batchId: string; batchNo: string; state: string; orderNos: string[]; bins: { binNo: number; orderNo: string }[] }>(
+      '/api/batches',
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  pickBatch: (batchNo: string) =>
+    request<{ batchNo: string; state: string; pickingNo: string; orderNos: string[]; lineCount: number }>(
+      `/api/batches/${encodeURIComponent(batchNo)}/pick`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
+  cancelBatch: (batchNo: string) =>
+    request<{ batchNo: string; state: string; orderNos: string[] }>(
+      `/api/batches/${encodeURIComponent(batchNo)}/cancel`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
   cancelWave: (waveNo: string) =>
     request<{ waveNo: string; state: string; orderNos: string[] }>(
       `/api/waves/${encodeURIComponent(waveNo)}/cancel`,
@@ -1361,6 +1445,8 @@ export const wmsApi = {
     /** 预计到货日 YYYY-MM-DD，仅和 asn 一起用 */
     expectedAt?: string;
     note?: string;
+    /** 货主编码。多货主开着时必填 */
+    ownerCode?: string;
   }) =>
     request<{ orderId: string; orderNo: string; state: string }>('/api/orders', {
       method: 'POST',
@@ -1429,6 +1515,14 @@ export const wmsApi = {
         quantity: number;
       }[];
       warning?: string;
+      suggestions?: {
+        skuCode: string;
+        fromLocationCode: string;
+        batchNo: string;
+        toLocationCode: string;
+        quantity: number;
+        rule: string;
+      }[];
     }>(`/api/orders/${orderNo}/putaway`, {
       method: 'POST',
       body: JSON.stringify({ targets }),
@@ -1444,6 +1538,7 @@ export const wmsApi = {
     batchNo?: string;
     warehouseCode?: string;
     unassigned?: boolean;
+    ownerCode?: string;
     limit: number;
     offset?: number;
   }) => {
@@ -1454,6 +1549,7 @@ export const wmsApi = {
     if (query.batchNo) params.set('batchNo', query.batchNo);
     if (query.unassigned) params.set('unassigned', '1');
     else if (query.warehouseCode) params.set('warehouseCode', query.warehouseCode);
+    if (query.ownerCode) params.set('ownerCode', query.ownerCode);
     writePage(params, query);
     return request<InventorySlicePage>(`/api/inventory/slices?${params.toString()}`);
   },
@@ -1467,7 +1563,20 @@ export const wmsApi = {
   },
   /** 效期看板（M14）：全仓批次分层清单（读直查投影，切页挂载即刷新） */
   expiryBoard: () => request<ExpiryBoard>('/api/inventory/expiry'),
-  adjustInventory: (body: { skuCode: string; delta: number; reason?: string; serials?: string[] }) =>
+  putawayPlan: (orderNo: string) =>
+    request<{
+      orderNo: string;
+      directed: boolean;
+      suggestions: {
+        skuCode: string;
+        fromLocationCode: string;
+        batchNo: string;
+        toLocationCode: string;
+        quantity: number;
+        rule: string;
+      }[];
+    }>(`/api/orders/${encodeURIComponent(orderNo)}/putaway-plan`),
+  adjustInventory: (body: { skuCode: string; delta: number; reason?: string; serials?: string[]; ownerCode?: string }) =>
     request<{ skuCode: string; quantity: number }>('/api/inventory/adjust', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -1488,7 +1597,7 @@ export const wmsApi = {
   /** 活动冻结清单；skuCode 过滤（未知编码 → 空清单） */
   holds: (skuCode?: string) =>
     request<Hold[]>(skuCode ? `/api/holds?skuCode=${encodeURIComponent(skuCode)}` : '/api/holds'),
-  createHold: (body: { skuCode: string; quantity: number; reason?: string }) =>
+  createHold: (body: { skuCode: string; quantity: number; reason?: string; ownerCode?: string }) =>
     request<{ holdId: string; skuCode: string; quantity: number; total: number; held: number; available: number }>(
       '/api/holds',
       { method: 'POST', body: JSON.stringify(body) },
@@ -1532,6 +1641,34 @@ export const wmsApi = {
     ),
   warehouseStock: (warehouseCode: string) =>
     request<WarehouseStock>(`/api/warehouses/${encodeURIComponent(warehouseCode)}/stock`),
+  owners: () => request<Owner[]>('/api/owners'),
+  createOwner: (body: { ownerCode?: string; name?: string; note?: string }) =>
+    request<{ ownerId: string; ownerCode: string; name: string; status: string }>('/api/owners', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  updateOwner: (ownerCode: string, body: { name?: string; note?: string }) =>
+    request<{ ownerId: string; ownerCode: string; name: string; note: string | null; status: string }>(
+      `/api/owners/${encodeURIComponent(ownerCode)}`,
+      { method: 'PUT', body: JSON.stringify(body) },
+    ),
+  archiveOwner: (ownerCode: string, archived = true) =>
+    request<{ ownerId: string; ownerCode: string; status: string }>(
+      `/api/owners/${encodeURIComponent(ownerCode)}/archive`,
+      { method: 'POST', body: JSON.stringify({ archived }) },
+    ),
+  assignOwner: (body: {
+    skuCode: string;
+    quantity: number;
+    toOwnerCode: string;
+    fromOwnerCode?: string;
+    locationCode?: string;
+    batchNo?: string;
+  }) =>
+    request<{ skuCode: string; quantity: number; toOwnerCode: string; balance: number }>('/api/owners/assign', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   carriers: () => request<Carrier[]>('/api/carriers'),
   createCarrier: (body: {
     carrierCode: string;

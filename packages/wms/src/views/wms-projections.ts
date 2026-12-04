@@ -6,6 +6,7 @@ import { OrderView } from './order-view.js';
 import { PartnerView } from './partner-view.js';
 import { PickingView } from './picking-view.js';
 import { WaveView } from './wave-view.js';
+import { BatchView } from './batch-view.js';
 import { SkuView } from './sku-view.js';
 import { ProductView } from './product-view.js';
 import { StocktakeView } from './stocktake-view.js';
@@ -20,6 +21,7 @@ import { IntegrationCodeView } from './integration-code-view.js';
 import { CarrierView } from './carrier-view.js';
 import { GtinView } from './gtin-view.js';
 import { PackView } from './pack-view.js';
+import { OwnerView } from './owner-view.js';
 
 /**
  * WMS 投影组的版本号（sku / location / partner / order / inventory /
@@ -36,7 +38,7 @@ import { PackView } from './pack-view.js';
 export const WMS_PROJECTION_VERSION = 1;
 
 /**
- * WMS 投影组的元数据：组名 + 版本 + 本组拥有的 37 张表。
+ * WMS 投影组的元数据：组名 + 版本 + 本组拥有的 40 张表。
  *
  * **加一张投影表就在这个清单里加一行**（建表在 db/migrations.ts），clear() 不用碰——
  * 漏登记会被 wms/test/projection-group.test.ts 对着 sqlite_master 查出来。
@@ -74,6 +76,8 @@ export const WMS_PROJECTION_GROUP: ProjectionGroupSpec = {
     { table: 'wms_picking' },
     { table: 'wms_wave_order' },
     { table: 'wms_wave' },
+    { table: 'wms_pick_batch_order' },
+    { table: 'wms_pick_batch' },
     { table: 'wms_scrap_line' },
     { table: 'wms_scrap' },
     { table: 'wms_transfer_line' },
@@ -83,6 +87,7 @@ export const WMS_PROJECTION_GROUP: ProjectionGroupSpec = {
     { table: 'wms_shipment_track' },
     { table: 'wms_shipment' },
     { table: 'wms_carrier' },
+    { table: 'wms_owner' },
   ],
 };
 
@@ -99,6 +104,7 @@ export class WmsProjections {
   readonly scraps: ScrapView;
   readonly pickings: PickingView;
   readonly waves: WaveView;
+  readonly batches: BatchView;
   readonly warehouses: WarehouseView;
   readonly zones: ZoneView;
   readonly serials: SerialView;
@@ -108,6 +114,7 @@ export class WmsProjections {
   readonly carriers: CarrierView;
   readonly gtins: GtinView;
   readonly packs: PackView;
+  readonly owners: OwnerView;
 
   constructor(
     private readonly db: Database.Database,
@@ -126,6 +133,7 @@ export class WmsProjections {
     // 拣货行展示联查 SKU（投影层互不依赖——联查走查询层；此处仅事件分发）。
     this.pickings = new PickingView(db, workspaceId);
     this.waves = new WaveView(db, workspaceId);
+    this.batches = new BatchView(db, workspaceId);
     this.warehouses = new WarehouseView(db, workspaceId);
     this.zones = new ZoneView(db, workspaceId);
     this.serials = new SerialView(db, workspaceId);
@@ -135,6 +143,7 @@ export class WmsProjections {
     this.carriers = new CarrierView(db, workspaceId);
     this.gtins = new GtinView(db, workspaceId);
     this.packs = new PackView(db, workspaceId);
+    this.owners = new OwnerView(db, workspaceId);
   }
 
   applyEvent(envelope: EventEnvelope): void {
@@ -153,11 +162,13 @@ export class WmsProjections {
     this.scraps.applyEvent(envelope);
     this.pickings.applyEvent(envelope);
     this.waves.applyEvent(envelope);
+    this.batches.applyEvent(envelope);
     this.reports.applyEvent(envelope);
     this.codes.applyEvent(envelope);
     this.carriers.applyEvent(envelope);
     this.gtins.applyEvent(envelope);
     this.packs.applyEvent(envelope);
+    this.owners.applyEvent(envelope);
   }
 
   /**

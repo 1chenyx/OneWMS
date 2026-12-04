@@ -3,6 +3,7 @@ import type { EventEnvelope } from '@one/core';
 import {
   DEFAULT_BATCH_NO,
   DEFAULT_LOCATION_ID,
+  UNASSIGNED_OWNER_ID,
   WMS_EVENT_TYPES,
   type InventoryAdjustedPayload,
   type InventoryHeldPayload,
@@ -40,6 +41,8 @@ export interface InventoryRecord {
   /** 批次已登记的效期（YYYY-MM-DD）；未声明为 null（DEFAULT 虚拟批次恒为 null） */
   readonly batchExpiryDate: string | null;
   readonly quantity: number;
+  /** 货主。未归属时不出现这个键。 */
+  readonly ownerId?: string;
 }
 
 export interface LedgerRecord {
@@ -61,6 +64,8 @@ export interface HoldRecord {
   readonly quantity: number;
   readonly reason: string;
   readonly createdAt: string;
+  /** 货主。未归属时不出现这个键。 */
+  readonly ownerId?: string;
 }
 
 /** 活动拣货占用：释放后从投影消失（历史在事件） */
@@ -72,14 +77,26 @@ export interface ReservationRecord {
   readonly locationId: string;
   readonly batchNo: string;
   readonly quantity: number;
+  /** 货主。未归属时不出现这个键。 */
+  readonly ownerId?: string;
 }
 
 interface InventoryRow {
   sku_id: string;
   location_id: string;
   batch_no: string;
+  owner_id: string;
   batch_expiry_date: string | null;
   quantity: number;
+}
+
+function ownerOf(value: string | null | undefined): string {
+  return typeof value === 'string' && value.length > 0 ? value : UNASSIGNED_OWNER_ID;
+}
+
+function withOwner<T extends object>(row: T, ownerId: string): T & { ownerId?: string } {
+  if (!ownerId) return row;
+  return { ...row, ownerId };
 }
 
 interface LedgerRow {
@@ -107,8 +124,8 @@ export class InventoryView {
       this.db
         .prepare(
           `INSERT OR IGNORE INTO wms_inventory_reservation
-             (id, workspace_id, order_id, order_no, sku_id, location_id, batch_no, quantity)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+             (id, workspace_id, order_id, order_no, sku_id, location_id, batch_no, owner_id, quantity)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         )
         .run(
           p.reservationId,
@@ -118,6 +135,7 @@ export class InventoryView {
           p.skuId,
           p.locationId,
           p.batchNo,
+          ownerOf(p.ownerId),
           p.quantity,
         );
       return;
@@ -134,10 +152,10 @@ export class InventoryView {
       const p = env.payload as InventoryHeldPayload;
       this.db
         .prepare(
-          `INSERT OR IGNORE INTO wms_inventory_hold (id, workspace_id, sku_id, quantity, reason, created_at)
-           VALUES (?, ?, ?, ?, ?, ?)`,
+          `INSERT OR IGNORE INTO wms_inventory_hold (id, workspace_id, sku_id, owner_id, quantity, reason, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(p.holdId, this.workspaceId, p.skuId, p.quantity, p.reason, env.createdAt);
+        .run(p.holdId, this.workspaceId, p.skuId, ownerOf(p.ownerId), p.quantity, p.reason, env.createdAt);
       return;
     }
     if (env.type === WMS_EVENT_TYPES.inventoryReleased) {
@@ -159,12 +177,13 @@ export class InventoryView {
 
     const locationId = p.locationId ?? DEFAULT_LOCATION_ID;
     const batchNo = p.batchNo ?? DEFAULT_BATCH_NO;
+    const ownerId = ownerOf(p.ownerId);
     const batchExpiryDate = p.batchExpiryDate ?? null;
 
     this.db
       .prepare(
-        `INSERT INTO wms_inventory_ledger (event_id, workspace_id, sku_id, location_id, batch_no, batch_expiry_date, delta, reason, order_id, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO wms_inventory_ledger (event_id, workspace_id, sku_id, location_id, batch_no, owner_id, batch_expiry_date, delta, reason, order_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         env.eventId,
@@ -172,6 +191,7 @@ export class InventoryView {
         p.skuId,
         locationId,
         batchNo,
+        ownerId,
         batchExpiryDate,
         p.delta,
         p.reason,
@@ -181,14 +201,14 @@ export class InventoryView {
 
     this.db
       .prepare(
-        `INSERT INTO wms_inventory (workspace_id, sku_id, location_id, batch_no, batch_expiry_date, quantity)
-         VALUES (?, ?, ?, ?, ?, ?)
-         ON CONFLICT (workspace_id, sku_id, location_id, batch_no)
+        `INSERT INTO wms_inventory (workspace_id, sku_id, location_id, batch_no, owner_id, batch_expiry_date, quantity)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (workspace_id, sku_id, location_id, batch_no, owner_id)
          DO UPDATE SET
            quantity = quantity + excluded.quantity,
            batch_expiry_date = COALESCE(wms_inventory.batch_expiry_date, excluded.batch_expiry_date)`,
       )
-      .run(this.workspaceId, p.skuId, locationId, batchNo, batchExpiryDate, p.delta);
+      .run(this.workspaceId, p.skuId, locationId, batchNo, ownerId, batchExpiryDate, p.delta);
   }
 
   /**
@@ -200,21 +220,24 @@ export class InventoryView {
     skuId: string,
     locationId: string = DEFAULT_LOCATION_ID,
     batchNo: string = DEFAULT_BATCH_NO,
+    ownerId: string = UNASSIGNED_OWNER_ID,
   ): number {
     const row = this.db
       .prepare<unknown[], InventoryRow>(
-        `SELECT sku_id, location_id, batch_no, batch_expiry_date, quantity FROM wms_inventory
-         WHERE workspace_id = ? AND sku_id = ? AND location_id = ? AND batch_no = ?`,
+        `SELECT sku_id, location_id, batch_no, owner_id, batch_expiry_date, quantity FROM wms_inventory
+         WHERE workspace_id = ? AND sku_id = ? AND location_id = ? AND batch_no = ? AND owner_id = ?`,
       )
-      .get(this.workspaceId, skuId, locationId, batchNo) as InventoryRow | undefined;
+      .get(this.workspaceId, skuId, locationId, batchNo, ownerOf(ownerId)) as InventoryRow | undefined;
     return row?.quantity ?? 0;
   }
 
-  /** 某 SKU 全库位合计余量（M19 冻结可用量基数：可用 = totalOf − heldOf） */
-  totalOf(skuId: string): number {
+  /** 某 SKU 全库位合计余量。传了货主就只加那一个货主。 */
+  totalOf(skuId: string, ownerId?: string): number {
+    const ownerSql = ownerId === undefined ? '' : ' AND owner_id = ?';
+    const args = ownerId === undefined ? [this.workspaceId, skuId] : [this.workspaceId, skuId, ownerOf(ownerId)];
     const row = this.db
-      .prepare(`SELECT COALESCE(SUM(quantity), 0) AS total FROM wms_inventory WHERE workspace_id = ? AND sku_id = ?`)
-      .get(this.workspaceId, skuId) as { total: number };
+      .prepare(`SELECT COALESCE(SUM(quantity), 0) AS total FROM wms_inventory WHERE workspace_id = ? AND sku_id = ?${ownerSql}`)
+      .get(...args) as { total: number };
     return row.total;
   }
 
@@ -227,26 +250,29 @@ export class InventoryView {
     locationId: string = DEFAULT_LOCATION_ID,
     batchNo: string = DEFAULT_BATCH_NO,
     exceptOrderIds: readonly string[] = [],
+    ownerId: string = UNASSIGNED_OWNER_ID,
   ): number {
     const except = exceptClause(exceptOrderIds);
     const row = this.db
       .prepare(
         `SELECT COALESCE(SUM(quantity), 0) AS reserved FROM wms_inventory_reservation
-         WHERE workspace_id = ? AND sku_id = ? AND location_id = ? AND batch_no = ?${except.sql}`,
+         WHERE workspace_id = ? AND sku_id = ? AND location_id = ? AND batch_no = ? AND owner_id = ?${except.sql}`,
       )
-      .get(this.workspaceId, skuId, locationId, batchNo, ...except.params) as { reserved: number };
+      .get(this.workspaceId, skuId, locationId, batchNo, ownerOf(ownerId), ...except.params) as { reserved: number };
     return row.reserved;
   }
 
-  /** 某 SKU 跨桶占用合计（同样可排除指定单据） */
-  reservedOfSku(skuId: string, exceptOrderIds: readonly string[] = []): number {
+  /** 某 SKU 跨桶占用合计。传了货主就只加那一个货主。 */
+  reservedOfSku(skuId: string, exceptOrderIds: readonly string[] = [], ownerId?: string): number {
     const except = exceptClause(exceptOrderIds);
+    const ownerSql = ownerId === undefined ? '' : ' AND owner_id = ?';
+    const args = ownerId === undefined ? [this.workspaceId, skuId, ...except.params] : [this.workspaceId, skuId, ownerOf(ownerId), ...except.params];
     const row = this.db
       .prepare(
         `SELECT COALESCE(SUM(quantity), 0) AS reserved FROM wms_inventory_reservation
-         WHERE workspace_id = ? AND sku_id = ?${except.sql}`,
+         WHERE workspace_id = ? AND sku_id = ?${ownerSql}${except.sql}`,
       )
-      .get(this.workspaceId, skuId, ...except.params) as { reserved: number };
+      .get(...args) as { reserved: number };
     return row.reserved;
   }
 
@@ -255,13 +281,13 @@ export class InventoryView {
     const rows = (orderId
       ? this.db
           .prepare(
-            `SELECT id, order_id, order_no, sku_id, location_id, batch_no, quantity
+            `SELECT id, order_id, order_no, sku_id, location_id, batch_no, owner_id, quantity
              FROM wms_inventory_reservation WHERE workspace_id = ? AND order_id = ? ORDER BY id`,
           )
           .all(this.workspaceId, orderId)
       : this.db
           .prepare(
-            `SELECT id, order_id, order_no, sku_id, location_id, batch_no, quantity
+            `SELECT id, order_id, order_no, sku_id, location_id, batch_no, owner_id, quantity
              FROM wms_inventory_reservation WHERE workspace_id = ? ORDER BY id`,
           )
           .all(this.workspaceId)) as Array<{
@@ -271,24 +297,34 @@ export class InventoryView {
       sku_id: string;
       location_id: string;
       batch_no: string;
+      owner_id: string;
       quantity: number;
     }>;
-    return rows.map((r) => ({
-      id: r.id,
-      orderId: r.order_id,
-      orderNo: r.order_no,
-      skuId: r.sku_id,
-      locationId: r.location_id,
-      batchNo: r.batch_no,
-      quantity: r.quantity,
-    }));
+    return rows.map((r) =>
+      withOwner(
+        {
+          id: r.id,
+          orderId: r.order_id,
+          orderNo: r.order_no,
+          skuId: r.sku_id,
+          locationId: r.location_id,
+          batchNo: r.batch_no,
+          quantity: r.quantity,
+        },
+        ownerOf(r.owner_id),
+      ),
+    );
   }
 
   /** 某 SKU 活动冻结合计（M19；出库拦截与可用量展示的数据源） */
-  heldOf(skuId: string): number {
+  heldOf(skuId: string, ownerId?: string): number {
+    const ownerSql = ownerId === undefined ? '' : ' AND owner_id = ?';
+    const args = ownerId === undefined ? [this.workspaceId, skuId] : [this.workspaceId, skuId, ownerOf(ownerId)];
     const row = this.db
-      .prepare(`SELECT COALESCE(SUM(quantity), 0) AS held FROM wms_inventory_hold WHERE workspace_id = ? AND sku_id = ?`)
-      .get(this.workspaceId, skuId) as { held: number };
+      .prepare(
+        `SELECT COALESCE(SUM(quantity), 0) AS held FROM wms_inventory_hold WHERE workspace_id = ? AND sku_id = ?${ownerSql}`,
+      )
+      .get(...args) as { held: number };
     return row.held;
   }
 
@@ -306,31 +342,42 @@ export class InventoryView {
       quantity: number;
       reason: string;
       created_at: string;
+      owner_id: string;
     }>;
-    return rows.map((r) => ({
-      id: r.id,
-      skuId: r.sku_id,
-      quantity: r.quantity,
-      reason: r.reason,
-      createdAt: r.created_at,
-    }));
+    return rows.map((r) =>
+      withOwner(
+        {
+          id: r.id,
+          skuId: r.sku_id,
+          quantity: r.quantity,
+          reason: r.reason,
+          createdAt: r.created_at,
+        },
+        ownerOf(r.owner_id),
+      ),
+    );
   }
 
   /** 全部库存清单（SKU × 库位 × 批次 维度行；AI 查询工具的数据源） */
   list(): InventoryRecord[] {
     const rows = this.db
       .prepare<unknown[], InventoryRow>(
-        `SELECT sku_id, location_id, batch_no, batch_expiry_date, quantity FROM wms_inventory
-         WHERE workspace_id = ? ORDER BY sku_id, location_id, batch_no`,
+        `SELECT sku_id, location_id, batch_no, owner_id, batch_expiry_date, quantity FROM wms_inventory
+         WHERE workspace_id = ? ORDER BY sku_id, location_id, batch_no, owner_id`,
       )
       .all(this.workspaceId) as unknown as InventoryRow[];
-    return rows.map((r) => ({
-      skuId: r.sku_id,
-      locationId: r.location_id,
-      batchNo: r.batch_no,
-      batchExpiryDate: r.batch_expiry_date,
-      quantity: r.quantity,
-    }));
+    return rows.map((r) =>
+      withOwner(
+        {
+          skuId: r.sku_id,
+          locationId: r.location_id,
+          batchNo: r.batch_no,
+          batchExpiryDate: r.batch_expiry_date,
+          quantity: r.quantity,
+        },
+        ownerOf(r.owner_id),
+      ),
+    );
   }
 
   /**
@@ -341,6 +388,8 @@ export class InventoryView {
     q?: string;
     skuCode?: string;
     lowOnly?: boolean;
+    /** 传了就只看这个货主。空串是未归属。 */
+    ownerId?: string;
     limit: number;
     offset: number;
   }): {
@@ -356,6 +405,8 @@ export class InventoryView {
       unit: string | null;
       costPrice?: number;
       stockValue?: number;
+      ownerId?: string;
+      ownerCode?: string;
     }>;
     total: number;
     hasReserved: boolean;
@@ -365,26 +416,28 @@ export class InventoryView {
       FROM wms_inventory i
       LEFT JOIN wms_sku s ON s.workspace_id = i.workspace_id AND s.id = i.sku_id
       LEFT JOIN wms_product p ON p.workspace_id = s.workspace_id AND p.id = s.product_id
+      LEFT JOIN wms_owner ow ON ow.workspace_id = i.workspace_id AND ow.id = i.owner_id
       LEFT JOIN (
-        SELECT sku_id, SUM(quantity) AS held
+        SELECT sku_id, owner_id, SUM(quantity) AS held
         FROM wms_inventory_hold
         WHERE workspace_id = ?
-        GROUP BY sku_id
-      ) h ON h.sku_id = i.sku_id
+        GROUP BY sku_id, owner_id
+      ) h ON h.sku_id = i.sku_id AND h.owner_id = i.owner_id
       LEFT JOIN (
-        SELECT sku_id, SUM(quantity) AS reserved
+        SELECT sku_id, owner_id, SUM(quantity) AS reserved
         FROM wms_inventory_reservation
         WHERE workspace_id = ?
-        GROUP BY sku_id
-      ) r ON r.sku_id = i.sku_id
+        GROUP BY sku_id, owner_id
+      ) r ON r.sku_id = i.sku_id AND r.owner_id = i.owner_id
       WHERE i.workspace_id = ?
         AND (? IS NULL OR s.sku_code = ?)
+        AND (? IS NULL OR i.owner_id = ?)
         AND (
           ? IS NULL
           OR s.sku_code LIKE ? ESCAPE '\\'
           OR IFNULL(s.name, '') LIKE ? ESCAPE '\\'
         )
-      GROUP BY i.sku_id
+      GROUP BY i.sku_id, i.owner_id
       HAVING (
         ? = 0
         OR (
@@ -398,6 +451,8 @@ export class InventoryView {
       this.workspaceId,
       opts.skuCode ?? null,
       opts.skuCode ?? null,
+      opts.ownerId ?? null,
+      opts.ownerId ?? null,
       pat,
       pat,
       pat,
@@ -419,9 +474,11 @@ export class InventoryView {
            COALESCE(r.reserved, 0) AS reserved,
            COALESCE(s.reorder_point, 0) AS reorder_point,
            COALESCE(s.unit, p.unit) AS unit,
-           s.cost_price AS cost_price
+           s.cost_price AS cost_price,
+           i.owner_id AS owner_id,
+           ow.owner_code AS owner_code
          ${where}
-         ORDER BY sku_code
+         ORDER BY sku_code, i.owner_id
          LIMIT ? OFFSET ?`,
       )
       .all(...args, opts.limit, opts.offset) as Array<{
@@ -434,6 +491,8 @@ export class InventoryView {
       reorder_point: number;
       unit: string | null;
       cost_price: number | null;
+      owner_id: string;
+      owner_code: string | null;
     }>;
     const reservedHit = this.db
       .prepare(`SELECT 1 AS ok FROM wms_inventory_reservation WHERE workspace_id = ? LIMIT 1`)
@@ -453,6 +512,9 @@ export class InventoryView {
         unit: r.unit,
         ...(r.cost_price != null
           ? { costPrice: r.cost_price, stockValue: Math.round(r.quantity * r.cost_price * 100) / 100 }
+          : {}),
+        ...(r.owner_id
+          ? { ownerId: r.owner_id, ownerCode: r.owner_code ?? r.owner_id }
           : {}),
       })),
     };
@@ -502,7 +564,7 @@ export class InventoryView {
    * 与 expiryOfBatch 同源——从事件真相取，不从汇总冗余取）。
    * FIFO 排序键 = firstSeenAt；同刻并列由调用方用 batchNo 字典序稳定化。
    */
-  batchesOf(skuId: string, locationId: string): {
+  batchesOf(skuId: string, locationId: string, ownerId: string = UNASSIGNED_OWNER_ID): {
     batchNo: string;
     batchExpiryDate: string | null;
     quantity: number;
@@ -513,12 +575,12 @@ export class InventoryView {
         `SELECT i.batch_no, i.batch_expiry_date, i.quantity,
            (SELECT MIN(l.created_at) FROM wms_inventory_ledger l
             WHERE l.workspace_id = i.workspace_id AND l.sku_id = i.sku_id
-              AND l.location_id = i.location_id AND l.batch_no = i.batch_no) AS first_seen_at
+              AND l.location_id = i.location_id AND l.batch_no = i.batch_no AND l.owner_id = i.owner_id) AS first_seen_at
          FROM wms_inventory i
-         WHERE i.workspace_id = ? AND i.sku_id = ? AND i.location_id = ? AND i.quantity > 0
+         WHERE i.workspace_id = ? AND i.sku_id = ? AND i.location_id = ? AND i.owner_id = ? AND i.quantity > 0
          ORDER BY i.batch_no`,
       )
-      .all(this.workspaceId, skuId, locationId) as Array<{
+      .all(this.workspaceId, skuId, locationId, ownerOf(ownerId)) as Array<{
       batch_no: string;
       batch_expiry_date: string | null;
       quantity: number;
@@ -774,12 +836,12 @@ export class InventoryView {
       .prepare(
         `SELECT s.sku_id, s.location_id, s.batch_no,
                 s.ledger_total AS ledgerTotal, COALESCE(i.quantity, 0) AS projection
-           FROM (SELECT sku_id, location_id, batch_no, SUM(delta) AS ledger_total
+           FROM (SELECT sku_id, location_id, batch_no, owner_id, SUM(delta) AS ledger_total
                    FROM wms_inventory_ledger WHERE workspace_id = ?
-                  GROUP BY sku_id, location_id, batch_no) s
+                  GROUP BY sku_id, location_id, batch_no, owner_id) s
            LEFT JOIN wms_inventory i
              ON i.workspace_id = ? AND i.sku_id = s.sku_id
-            AND i.location_id = s.location_id AND i.batch_no = s.batch_no
+            AND i.location_id = s.location_id AND i.batch_no = s.batch_no AND i.owner_id = s.owner_id
           WHERE ABS(COALESCE(i.quantity, 0) - s.ledger_total) > ?
           UNION ALL
          SELECT i.sku_id, i.location_id, i.batch_no, 0 AS ledgerTotal, i.quantity AS projection
@@ -787,7 +849,8 @@ export class InventoryView {
           WHERE i.workspace_id = ? AND ABS(i.quantity) > ?
             AND NOT EXISTS (SELECT 1 FROM wms_inventory_ledger l
                              WHERE l.workspace_id = i.workspace_id AND l.sku_id = i.sku_id
-                               AND l.location_id = i.location_id AND l.batch_no = i.batch_no)`,
+                               AND l.location_id = i.location_id AND l.batch_no = i.batch_no
+                               AND l.owner_id = i.owner_id)`,
       )
       .all(this.workspaceId, EPS, this.workspaceId, this.workspaceId, EPS) as {
       sku_id: string;

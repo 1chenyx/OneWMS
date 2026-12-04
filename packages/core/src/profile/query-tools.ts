@@ -133,6 +133,7 @@ export function createProfileQueryTools(
       '不传 moduleId 列出全部；传入可填 id 或中文名（到货预报、module.asn），并额外返回它贡献的流程、字段和工具名。' +
       'installed=false 表示代码里有、本项目还没装，对话里不能安装。' +
       '已安装的可以启用或停用，设置可以改，都走 profile.propose。' +
+      '查单个功能时，whenOn 和 whenOff 写着打开、关掉之后单据和作业怎么走。' +
       READ_ONLY,
     permission: 'read',
     parameters: {
@@ -332,6 +333,9 @@ function presentModule(item: CatalogItem, detailed: boolean) {
   ];
   return {
     ...base,
+    ...(manifest.toggleEffect
+      ? { whenOn: manifest.toggleEffect.on, whenOff: manifest.toggleEffect.off }
+      : {}),
     dependencies: manifest.dependencies?.modules ?? [],
     fields: (manifest.fields?.provides ?? []).map((field) => ({
       entity: field.entity,

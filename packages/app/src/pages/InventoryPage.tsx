@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { EditOutlined, LockOutlined } from '@ant-design/icons';
-import { App as AntApp, Button, Card, Checkbox, Form, Input, InputNumber, Modal, Popconfirm, Segmented, Select, Space, Table, Typography } from 'antd';
+import { App as AntApp, Button, Card, Checkbox, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Table, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
   useAdjustInventory,
@@ -9,6 +9,7 @@ import {
   useInventory,
   useInventorySlices,
   useLocations,
+  useOwners,
   useProfileSnapshot,
   useReleaseHold,
   useSkus,
@@ -34,8 +35,9 @@ import { downloadCsv, fileStamp, toCsv } from '../lib/csv';
 
 /**
  * 库存页：默认按 SKU 合计（余量 / 冻结 / 可用量 / 安全库存）。
- * 按库位、按批次、按仓库，或在按 SKU 上筛了库位、批次、仓库时，只显示实物余量。
- * 冻结和可用量是 SKU 级的，不挂到某一桶上。
+ * 按库位、按批次、按仓库时，同一组排在一起，只显示实物余量。
+ * 在按 SKU 上筛了库位、批次、仓库时，同样只显示实物余量。
+ * 多货主开着时，合计、冻结和可用量按货主分开。关掉时仍按商品合计。
  * 调整走 wms.inventory.adjust；冻结走 wms.inventory.hold / release。
  * AI 跳转携带的 skuCode 预填过滤框。扫条码或编码打开该 SKU 的调整弹窗。
  */
@@ -52,16 +54,21 @@ export default function InventoryPage() {
   const [warehouseFilter, setWarehouseFilter] = useState<string | undefined>();
   const snapshot = useProfileSnapshot();
   const warehouseOn = snapshot.data?.modules['module.warehouse']?.enabled === true;
+  const ownerOn = snapshot.data?.modules['module.owner']?.enabled === true;
+  const { data: owners } = useOwners(ownerOn);
+  const [ownerFilter, setOwnerFilter] = useState<string | undefined>();
   const activeView: InventorySliceView = view === 'warehouse' && !warehouseOn ? 'sku' : view;
   const kw = keyword.trim();
   const batchKey = batchNo.trim();
   const warehouseKey = warehouseOn ? (warehouseFilter ?? '') : '';
   const dimensionFiltered = Boolean(locationCode || batchKey || warehouseKey);
   const sliced = activeView !== 'sku' || dimensionFiltered;
-  const list = useListPage(`${activeView}|${kw}|${sliced ? 0 : lowOnly ? 1 : 0}|${locationCode ?? ''}|${batchKey}|${warehouseKey}`);
+  const ownerKey = ownerOn ? (ownerFilter ?? '') : '';
+  const list = useListPage(`${activeView}|${kw}|${sliced ? 0 : lowOnly ? 1 : 0}|${locationCode ?? ''}|${batchKey}|${warehouseKey}|${ownerKey}`);
   const { data, isLoading } = useInventory({
     q: kw || undefined,
     lowOnly: sliced ? false : lowOnly,
+    ...(ownerKey ? { ownerCode: ownerKey } : {}),
     limit: list.limit,
     offset: list.offset,
   });
@@ -77,6 +84,7 @@ export default function InventoryPage() {
             : warehouseKey
               ? { warehouseCode: warehouseKey }
               : {}),
+          ...(ownerKey ? { ownerCode: ownerKey } : {}),
           limit: list.limit,
           offset: list.offset,
         }
@@ -196,34 +204,44 @@ export default function InventoryPage() {
             : warehouseKey
               ? { warehouseCode: warehouseKey }
               : {}),
+          ...(ownerKey ? { ownerCode: ownerKey } : {}),
           limit: 200,
           offset,
         });
         all.push(...page.rows);
         if (!page.hasMore || page.rows.length === 0) break;
       }
+      const ownerHead = ownerOn ? ['货主'] : [];
+      const ownerCell = (row: InventorySliceRow) => (ownerOn ? [row.ownerCode ?? '未归属'] : []);
       const headers =
         activeView === 'location'
-          ? ['编码', '名称', '库位', '库位名称', '余量']
+          ? ['编码', '名称', ...ownerHead, '库位', '库位名称', '余量']
           : activeView === 'batch'
-            ? ['编码', '名称', '批次', '效期', '余量']
+            ? ['编码', '名称', ...ownerHead, '批次', '效期', '余量']
             : activeView === 'warehouse'
-              ? ['仓库', '编码', '名称', '余量']
-              : ['编码', '名称', '余量'];
+              ? ['仓库', '编码', '名称', ...ownerHead, '余量']
+              : ['编码', '名称', ...ownerHead, '余量'];
       return {
         headers,
         rows: all.map((r) => {
           const qty = r.quantity;
-          if (activeView === 'location') return [r.skuCode, r.name, r.locationCode ?? '', r.locationName ?? '', qty];
-          if (activeView === 'batch') return [r.skuCode, r.name, r.batchNo ?? '', r.batchExpiryDate ?? '', qty];
-          if (activeView === 'warehouse') return [warehouseLabel(r), r.skuCode, r.name, qty];
-          return [r.skuCode, r.name, qty];
+          const owner = ownerCell(r);
+          if (activeView === 'location') return [r.skuCode, r.name, ...owner, r.locationCode ?? '', r.locationName ?? '', qty];
+          if (activeView === 'batch') return [r.skuCode, r.name, ...owner, r.batchNo ?? '', r.batchExpiryDate ?? '', qty];
+          if (activeView === 'warehouse') return [warehouseLabel(r), r.skuCode, r.name, ...owner, qty];
+          return [r.skuCode, r.name, ...owner, qty];
         }),
       };
     }
     const all: InventoryRow[] = [];
     for (let offset = 0; ; offset += 200) {
-      const page = await api.inventory({ q: kw || undefined, lowOnly, limit: 200, offset });
+      const page = await api.inventory({
+        q: kw || undefined,
+        lowOnly,
+        ...(ownerKey ? { ownerCode: ownerKey } : {}),
+        limit: 200,
+        offset,
+      });
       all.push(...page.rows);
       if (!page.hasMore || page.rows.length === 0) break;
     }
@@ -231,6 +249,7 @@ export default function InventoryPage() {
     const headers = [
       '编码',
       '名称',
+      ...(ownerOn ? ['货主'] : []),
       '当前余量',
       '冻结量',
       ...(withReserved ? ['预占'] : []),
@@ -243,6 +262,7 @@ export default function InventoryPage() {
       rows: all.map((r) => [
         r.skuCode,
         r.name,
+        ...(ownerOn ? [r.ownerCode ?? '未归属'] : []),
         r.quantity,
         r.held,
         ...(withReserved ? [r.reserved ?? 0] : []),
@@ -273,6 +293,7 @@ export default function InventoryPage() {
   const columns: ColumnsType<InventoryRow> = [
     { title: '编码', dataIndex: 'skuCode', key: 'skuCode', onCell: monoCell },
     { title: '名称', dataIndex: 'name', key: 'name' },
+    ...(ownerOn ? [ownerColumn<InventoryRow>()] : []),
     {
       title: '当前余量',
       dataIndex: 'quantity',
@@ -385,30 +406,15 @@ export default function InventoryPage() {
     })),
   ];
   const sliceRows = sliceQuery.isError ? [] : (sliceQuery.data?.rows ?? []);
+  const sliceMarks = sliceGroupMarks(activeView, sliceRows);
 
   return (
     <div className="app-fill list-page" style={{ display: 'flex', flexDirection: 'column', gap: 16, flex: 1, minHeight: 0 }}>
       <PageHeader
         title="库存"
-        subtitle={
-          sliced
-            ? '实物余量。冻结、预占和可用量只在按 SKU、且不筛库位 / 批次 / 仓库时显示。'
-            : warehouseOn
-              ? '按 SKU 合计：余量 / 冻结 / 可用量（低于安全库存标红）。换视角可看库位、批次或仓库。'
-              : '按 SKU 合计：余量 / 冻结 / 可用量（低于安全库存标红）。换视角可看库位或批次。'
-        }
+        subtitle={inventorySubtitle(activeView, sliced)}
         extra={
           <>
-            <Segmented<InventorySliceView>
-              value={activeView}
-              onChange={setView}
-              options={[
-                { value: 'sku', label: '按 SKU' },
-                { value: 'location', label: '按库位' },
-                { value: 'batch', label: '按批次' },
-                ...(warehouseOn ? [{ value: 'warehouse' as const, label: '按仓库' }] : []),
-              ]}
-            />
             <ScanInput onScan={handleScan} placeholder="扫条码、编码或 GS1 码，打开调整" />
             <Gs1FreshModal
               gtin={freshGtin}
@@ -468,6 +474,27 @@ export default function InventoryPage() {
                 style={{ width: 180 }}
               />
             ) : null}
+            {ownerOn ? (
+              <Select
+                aria-label="货主"
+                allowClear
+                showSearch
+                optionFilterProp="label"
+                placeholder="货主"
+                value={ownerFilter}
+                onChange={(value) => setOwnerFilter(value)}
+                options={[
+                  { value: '__unassigned__', label: '未归属' },
+                  ...(owners ?? [])
+                    .filter((row) => row.status !== 'archived')
+                    .map((row) => ({
+                      value: row.ownerCode,
+                      label: row.name && row.name !== row.ownerCode ? `${row.ownerCode} · ${row.name}` : row.ownerCode,
+                    })),
+                ]}
+                style={{ width: 180 }}
+              />
+            ) : null}
             {sliced ? null : (
               <Checkbox checked={lowOnly} onChange={(e) => setLowOnly(e.target.checked)}>
                 只看低库存
@@ -483,12 +510,22 @@ export default function InventoryPage() {
           </>
         }
       />
+      <InventoryViewBar value={activeView} warehouseOn={warehouseOn} onChange={setView} />
       <Card className="list-card">
         {sliced ? (
           <Table<InventorySliceRow>
+            className={activeView === 'sku' ? undefined : 'inventory-slice'}
             rowKey="key"
-            columns={sliceColumns(activeView)}
+            columns={sliceColumns(activeView, ownerOn, sliceMarks)}
             dataSource={sliceRows}
+            rowClassName={
+              activeView === 'sku'
+                ? undefined
+                : (_, index) =>
+                    sliceMarks[index] === 'start'
+                      ? 'inventory-band inventory-band-start'
+                      : 'inventory-band inventory-band-follow'
+            }
             loading={sliceQuery.isLoading}
             pagination={serverPagination({
               current: list.page,
@@ -505,12 +542,12 @@ export default function InventoryPage() {
             }}
             expandable={{
               rowExpandable: (row) => row.details.length > 0,
-              expandedRowRender: (row) => <SliceDetailTable details={row.details} unit={row.unit} />,
+              expandedRowRender: (row) => <SliceDetailTable details={row.details} unit={row.unit} view={activeView} />,
             }}
           />
         ) : (
           <Table<InventoryRow>
-            rowKey="skuId"
+            rowKey={(row) => `${row.skuId}:${row.ownerCode ?? ''}`}
             columns={columns}
             dataSource={visibleRows}
             loading={isLoading}
@@ -523,45 +560,165 @@ export default function InventoryPage() {
             locale={{ emptyText: '还没有库存流水（录入期初或调整后出现）' }}
           />
         )}
-        <AdjustModal open={adjustOpen} preset={preset} onClose={() => setAdjustOpen(false)} />
-        <HoldModal row={holdRow} onClose={() => setHoldRow(null)} />
+        <AdjustModal open={adjustOpen} preset={preset} ownerOn={ownerOn} onClose={() => setAdjustOpen(false)} />
+        <HoldModal row={holdRow} ownerOn={ownerOn} onClose={() => setHoldRow(null)} />
         {replenishOn ? <ReplenishModal open={replenishOpen} onClose={() => setReplenishOpen(false)} /> : null}
       </Card>
     </div>
   );
 }
 
-function sliceColumns(view: InventorySliceView): ColumnsType<InventorySliceRow> {
-  const skuColumns: ColumnsType<InventorySliceRow> = [
-    { title: '编码', dataIndex: 'skuCode', key: 'skuCode', onCell: monoCell },
-    { title: '名称', dataIndex: 'name', key: 'name' },
+function inventorySubtitle(view: InventorySliceView, sliced: boolean): string {
+  if (view === 'location') return '同一库位的货排在一起。数字是实物余量，展开看这一位上的批次。';
+  if (view === 'batch') return '同一批次的货排在一起。数字是实物余量，展开看这一批在哪些库位。';
+  if (view === 'warehouse') return '同一仓库的货排在一起。数字是实物余量，展开看库位和批次。';
+  if (sliced) return '筛了库位、批次或仓库之后，这里只显示实物余量。';
+  return '按货品合计：余量、冻结、可用量。低于安全库存标红。';
+}
+
+function InventoryViewBar({
+  value,
+  warehouseOn,
+  onChange,
+}: {
+  value: InventorySliceView;
+  warehouseOn: boolean;
+  onChange: (view: InventorySliceView) => void;
+}) {
+  const options: { value: InventorySliceView; label: string; hint: string }[] = [
+    { value: 'sku', label: '按 SKU', hint: '货品合计，含冻结和可用' },
+    { value: 'location', label: '按库位', hint: '每个库位上有哪些货' },
+    { value: 'batch', label: '按批次', hint: '同一批货在哪些库位' },
   ];
+  if (warehouseOn) options.push({ value: 'warehouse', label: '按仓库', hint: '每个仓库的货品合计' });
+  return (
+    <div className="inventory-views" role="group" aria-label="库存视角">
+      {options.map((option) => {
+        const on = option.value === value;
+        return (
+          <button
+            key={option.value}
+            type="button"
+            className={on ? 'inventory-view is-on' : 'inventory-view'}
+            aria-pressed={on}
+            onClick={() => onChange(option.value)}
+          >
+            <span className="inventory-view-label">{option.label}</span>
+            <span className="inventory-view-hint">{option.hint}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+type SliceGroupMark = 'start' | 'follow';
+
+function sliceGroupId(view: InventorySliceView, row: InventorySliceRow): string {
+  if (view === 'location') return row.locationCode ?? '';
+  if (view === 'batch') return row.batchNo ?? '';
+  if (view === 'warehouse') return row.warehouseCode ?? '';
+  return row.key;
+}
+
+function sliceGroupMarks(view: InventorySliceView, rows: InventorySliceRow[]): SliceGroupMark[] {
+  if (view === 'sku') return rows.map(() => 'start');
+  return rows.map((row, index) => {
+    if (index === 0) return 'start';
+    return sliceGroupId(view, row) === sliceGroupId(view, rows[index - 1]!) ? 'follow' : 'start';
+  });
+}
+
+function DimensionIdentity({ code, name, follow }: { code: string; name?: string | null; follow: boolean }) {
+  const showName = !follow && !!name && name !== code;
+  const codeNode = <span className={follow ? 'inventory-id-code is-follow' : 'inventory-id-code'}>{code}</span>;
+  if (!showName) return codeNode;
+  return (
+    <div className="inventory-id">
+      {codeNode}
+      <span className="inventory-id-name">{name}</span>
+    </div>
+  );
+}
+
+function ProductIdentity({ row }: { row: InventorySliceRow }) {
+  const codeNode = <span className="inventory-id-code">{row.skuCode}</span>;
+  if (!row.name) return codeNode;
+  return (
+    <div className="inventory-id">
+      {codeNode}
+      <span className="inventory-id-name">{row.name}</span>
+    </div>
+  );
+}
+
+function ownerColumn<T extends { ownerCode?: string }>(): ColumnsType<T>[number] {
+  return {
+    title: '货主',
+    key: 'owner',
+    render: (_, row) => row.ownerCode ?? '未归属',
+  };
+}
+
+function sliceColumns(
+  view: InventorySliceView,
+  ownerOn: boolean,
+  marks: SliceGroupMark[],
+): ColumnsType<InventorySliceRow> {
+  const followAt = (index: number | undefined) => index != null && marks[index] === 'follow';
+  const dimCell = (_row: InventorySliceRow, index?: number) => ({
+    className: followAt(index) ? 'inventory-dim' : 'inventory-dim is-start',
+  });
   const quantityColumn: ColumnsType<InventorySliceRow>[number] = {
     title: '余量',
     dataIndex: 'quantity',
     key: 'quantity',
     align: 'right',
+    width: 120,
     onCell: numCell,
     render: (value: number, row) => <Typography.Text strong>{fmtQty(value, row.unit)}</Typography.Text>,
   };
+  const productColumn: ColumnsType<InventorySliceRow>[number] = {
+    title: '货品',
+    key: 'sku',
+    render: (_, row) => <ProductIdentity row={row} />,
+  };
+  const owner = ownerOn ? [ownerColumn<InventorySliceRow>()] : [];
   if (view === 'location') {
     return [
-      ...skuColumns,
-      { title: '库位', dataIndex: 'locationCode', key: 'locationCode', onCell: monoCell },
-      { title: '库位名称', dataIndex: 'locationName', key: 'locationName' },
+      {
+        title: '库位',
+        key: 'location',
+        width: 220,
+        onCell: dimCell,
+        render: (_, row, index) => (
+          <DimensionIdentity code={row.locationCode ?? '—'} name={row.locationName} follow={followAt(index)} />
+        ),
+      },
+      productColumn,
+      ...owner,
       quantityColumn,
     ];
   }
   if (view === 'batch') {
     return [
-      ...skuColumns,
-      { title: '批次', dataIndex: 'batchNo', key: 'batchNo', onCell: monoCell },
+      {
+        title: '批次',
+        key: 'batch',
+        width: 180,
+        onCell: dimCell,
+        render: (_, row, index) => <DimensionIdentity code={row.batchNo ?? '—'} follow={followAt(index)} />,
+      },
       {
         title: '效期',
         dataIndex: 'batchExpiryDate',
         key: 'batchExpiryDate',
-        render: (value: string | null) => value ?? '—',
+        width: 140,
+        render: (value: string | null) =>
+          value ? <span className="inventory-id-code">{value}</span> : <span className="inventory-id-name">未登记</span>,
       },
+      productColumn,
+      ...owner,
       quantityColumn,
     ];
   }
@@ -570,14 +727,21 @@ function sliceColumns(view: InventorySliceView): ColumnsType<InventorySliceRow> 
       {
         title: '仓库',
         key: 'warehouse',
-        onCell: monoCell,
-        render: (_, row) => warehouseLabel(row),
+        width: 240,
+        onCell: dimCell,
+        render: (_, row, index) => <DimensionIdentity code={warehouseLabel(row)} follow={followAt(index)} />,
       },
-      ...skuColumns,
+      productColumn,
+      ...owner,
       quantityColumn,
     ];
   }
-  return [...skuColumns, quantityColumn];
+  return [
+    { title: '编码', dataIndex: 'skuCode', key: 'skuCode', onCell: monoCell },
+    { title: '名称', dataIndex: 'name', key: 'name' },
+    ...owner,
+    quantityColumn,
+  ];
 }
 
 function warehouseLabel(row: InventorySliceRow): string {
@@ -588,33 +752,55 @@ function warehouseLabel(row: InventorySliceRow): string {
   return row.warehouseCode;
 }
 
-/** 展开行：这一组合计是由哪些桶加出来的。 */
-function SliceDetailTable({ details, unit }: { details: InventorySliceDetail[]; unit: string | null }) {
+/** 展开行：这一组合计里，父表没有写出的那一维。按库位看批次，按批次看库位。 */
+function SliceDetailTable({
+  details,
+  unit,
+  view,
+}: {
+  details: InventorySliceDetail[];
+  unit: string | null;
+  view: InventorySliceView;
+}) {
+  const locationColumn: ColumnsType<InventorySliceDetail>[number] = {
+    title: '库位',
+    key: 'location',
+    render: (_, detail) => <DimensionIdentity code={detail.locationCode} name={detail.locationName} follow={false} />,
+  };
+  const batchColumn: ColumnsType<InventorySliceDetail>[number] = {
+    title: '批次',
+    dataIndex: 'batchNo',
+    key: 'batchNo',
+    onCell: monoCell,
+  };
+  const expiryColumn: ColumnsType<InventorySliceDetail>[number] = {
+    title: '效期',
+    dataIndex: 'batchExpiryDate',
+    key: 'batchExpiryDate',
+    render: (value: string | null) => value ?? '未登记',
+  };
+  const quantityColumn: ColumnsType<InventorySliceDetail>[number] = {
+    title: '余量',
+    dataIndex: 'quantity',
+    key: 'quantity',
+    align: 'right',
+    onCell: numCell,
+    render: (value: number) => <Typography.Text strong>{fmtQty(value, unit)}</Typography.Text>,
+  };
+  const columns =
+    view === 'location'
+      ? [batchColumn, expiryColumn, quantityColumn]
+      : view === 'batch'
+        ? [locationColumn, quantityColumn]
+        : [locationColumn, batchColumn, expiryColumn, quantityColumn];
   return (
     <Table<InventorySliceDetail>
       size="small"
       rowKey={(detail) => `${detail.locationCode}@${detail.batchNo}`}
       pagination={false}
       dataSource={details}
-      columns={[
-        { title: '库位', dataIndex: 'locationCode', key: 'locationCode', onCell: monoCell },
-        { title: '库位名称', dataIndex: 'locationName', key: 'locationName' },
-        { title: '批次', dataIndex: 'batchNo', key: 'batchNo', onCell: monoCell },
-        {
-          title: '效期',
-          dataIndex: 'batchExpiryDate',
-          key: 'batchExpiryDate',
-          render: (value: string | null) => value ?? '—',
-        },
-        {
-          title: '余量',
-          dataIndex: 'quantity',
-          key: 'quantity',
-          align: 'right',
-          onCell: numCell,
-          render: (value: number) => <Typography.Text strong>{fmtQty(value, unit)}</Typography.Text>,
-        },
-      ]}
+      columns={columns}
+      style={{ maxWidth: view === 'warehouse' || view === 'sku' ? 640 : 420 }}
     />
   );
 }
@@ -624,20 +810,36 @@ function SliceDetailTable({ details, unit }: { details: InventorySliceDetail[]; 
  * 下半 = 追加冻结表单（数量 + 原因）。冻结不改物理库存——可用量 = 余量 − 冻结，
  * 单据出库（拣货/发货）按可用量拦截；调整/移库/盘点修正不受影响。
  */
-function HoldModal({ row, onClose }: { row: InventoryRow | null; onClose: () => void }) {
+function HoldModal({ row, ownerOn, onClose }: { row: InventoryRow | null; ownerOn: boolean; onClose: () => void }) {
   const { message } = AntApp.useApp();
   const [form] = Form.useForm();
   const { data: holds } = useHolds(row?.skuCode);
+  const { data: owners } = useOwners(ownerOn);
   const create = useCreateHold();
   const release = useReleaseHold();
+  const pickedOwner = Form.useWatch('ownerCode', form) as string | undefined;
+  const lockedOwner = row?.ownerCode;
+  const writeOwner = lockedOwner || pickedOwner || '';
+  const activeOwners = (owners ?? []).filter((item) => item.status !== 'archived');
+  const shownHolds = (holds ?? []).filter((hold) => {
+    if (!ownerOn) return true;
+    if (writeOwner) return hold.ownerCode === writeOwner;
+    return !hold.ownerCode;
+  });
 
-  const submit = async (values: { quantity: number; reason?: string }) => {
+  const submit = async (values: { quantity: number; reason?: string; ownerCode?: string }) => {
     if (!row) return;
+    const ownerCode = row.ownerCode || values.ownerCode;
+    if (ownerOn && !ownerCode) {
+      message.warning('未归属库存先划给货主，再冻结');
+      return;
+    }
     try {
       const r = await create.mutateAsync({
         skuCode: row.skuCode,
         quantity: values.quantity,
         reason: values.reason || undefined,
+        ...(ownerOn && ownerCode ? { ownerCode } : {}),
       });
       message.success(`已冻结 ${r.skuCode} × ${r.quantity}（可用 ${r.available}）`);
       form.resetFields();
@@ -657,7 +859,7 @@ function HoldModal({ row, onClose }: { row: InventoryRow | null; onClose: () => 
 
   return (
     <Modal
-      title={row ? `冻结管理：${row.skuCode} · ${row.name}` : '冻结管理'}
+      title={row ? `冻结管理：${row.skuCode} · ${row.name}${row.ownerCode ? ` · ${row.ownerCode}` : ''}` : '冻结管理'}
       open={row !== null}
       onCancel={onClose}
       onOk={() => form.submit()}
@@ -669,17 +871,19 @@ function HoldModal({ row, onClose }: { row: InventoryRow | null; onClose: () => 
         <Typography.Paragraph type="secondary" style={{ marginBottom: 12 }}>
           余量 {row.quantity}，冻结 {row.held}，可用 {row.available}。冻结不改物理库存，
           单据出库按可用量拦截；释放后数量回到可用。
+          {ownerOn && !row.ownerCode ? ' 未归属库存先划给货主，再按货主冻结。' : ''}
         </Typography.Paragraph>
       ) : null}
-      {(holds ?? []).length > 0 ? (
+      {shownHolds.length > 0 ? (
         <div style={{ marginBottom: 16 }}>
-          {(holds ?? []).map((h) => (
+          {shownHolds.map((h) => (
             <Space key={h.id} style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
               <span>
                 <Typography.Text strong>{h.quantity}</Typography.Text>
                 <Typography.Text type="secondary">
                   {' '}
-                  · {h.reason} · {h.createdAt.slice(0, 19).replace('T', ' ')}
+                  · {h.reason}
+                  {ownerOn ? ` · ${h.ownerCode ?? '未归属'}` : ''} · {h.createdAt.slice(0, 19).replace('T', ' ')}
                 </Typography.Text>
               </span>
               <Popconfirm title={`释放这笔冻结（${h.quantity}）？`} onConfirm={() => doRelease(h.id)}>
@@ -695,7 +899,27 @@ function HoldModal({ row, onClose }: { row: InventoryRow | null; onClose: () => 
           该 SKU 暂无活动冻结。
         </Typography.Paragraph>
       )}
-      <Form form={form} layout="vertical" onFinish={submit}>
+      <Form form={form} layout="vertical" onFinish={submit} key={`${row?.skuId ?? ''}:${row?.ownerCode ?? ''}`}>
+        {ownerOn && row?.ownerCode ? (
+          <Form.Item label="货主">
+            <Input value={row.ownerCode} disabled />
+          </Form.Item>
+        ) : null}
+        {ownerOn && row && !row.ownerCode ? (
+          <Form.Item name="ownerCode" label="货主" rules={[{ required: true, message: '先选择货主' }]}>
+            <Select
+              showSearch
+              optionFilterProp="label"
+              aria-label="货主"
+              placeholder="选择货主"
+              options={activeOwners.map((item) => ({
+                value: item.ownerCode,
+                label: item.name && item.name !== item.ownerCode ? `${item.ownerCode} · ${item.name}` : item.ownerCode,
+              }))}
+              notFoundContent={<Typography.Text type="secondary">还没有在用的货主。到货主页建档，再把未归属库存划过去。</Typography.Text>}
+            />
+          </Form.Item>
+        ) : null}
         <Form.Item
           name="quantity"
           label="追加冻结数量"
@@ -728,33 +952,44 @@ function splitSerialText(text: string | undefined): string[] {
 function AdjustModal({
   open,
   preset,
+  ownerOn,
   onClose,
 }: {
   open: boolean;
   preset: InventoryRow | null;
+  ownerOn: boolean;
   onClose: () => void;
 }) {
   const { message } = AntApp.useApp();
   const [form] = Form.useForm();
   const adjust = useAdjustInventory();
   const { data: skus } = useSkus();
+  const { data: owners } = useOwners(ownerOn);
   const snapshot = useProfileSnapshot();
   const serialOn = snapshot.data?.modules['module.serial']?.enabled === true;
+  const activeOwners = (owners ?? []).filter((item) => item.status !== 'archived');
+  const lockedOwner = preset?.ownerCode;
   // useWatch 首帧为 undefined：从行内进入时用 preset 的 SKU 兜底
   const watchedCode = Form.useWatch('skuCode', form) ?? preset?.skuCode;
   const sku = (skus ?? []).find((s) => s.skuCode === watchedCode);
 
-  const submit = async (values: { skuCode: string; delta: string; reason?: string; serials?: string }) => {
+  const submit = async (values: { skuCode: string; delta: string; reason?: string; serials?: string; ownerCode?: string }) => {
     const serials = splitSerialText(values.serials);
     const target = (skus ?? []).find((s) => s.skuCode === values.skuCode);
     const delta = parseDeltaText(values.delta, target);
     if (delta === null || delta === 0) return; // 校验已拦，这里只兜类型
+    const ownerCode = lockedOwner || values.ownerCode;
+    if (ownerOn && delta > 0 && !ownerCode) {
+      message.warning('先选择货主');
+      return;
+    }
     try {
       const r = await adjust.mutateAsync({
         skuCode: values.skuCode,
         delta,
         reason: values.reason || undefined,
         ...(serials.length > 0 ? { serials } : {}),
+        ...(ownerOn && ownerCode ? { ownerCode } : {}),
       });
       message.success(`${r.skuCode} 调整后余量：${r.quantity}`);
       onClose();
@@ -792,6 +1027,41 @@ function AdjustModal({
             options={(skus ?? []).map((s) => ({ value: s.skuCode, label: `${s.skuCode} · ${skuLabel(s)}` }))}
           />
         </Form.Item>
+        {ownerOn && lockedOwner ? (
+          <Form.Item label="货主">
+            <Input value={lockedOwner} disabled />
+          </Form.Item>
+        ) : null}
+        {ownerOn && !lockedOwner ? (
+          <Form.Item
+            name="ownerCode"
+            label="货主"
+            extra="正数入库要选在用的货主。未归属的货先到货主页划转，再按货主出库。"
+            dependencies={['delta', 'skuCode']}
+            rules={[
+              {
+                validator: (_, value) => {
+                  const d = parseDeltaText(String(form.getFieldValue('delta') ?? '').trim(), sku);
+                  if (d != null && d > 0 && !value) return Promise.reject(new Error('先选择货主'));
+                  return Promise.resolve();
+                },
+              },
+            ]}
+          >
+            <Select
+              allowClear
+              showSearch
+              optionFilterProp="label"
+              aria-label="货主"
+              placeholder="选择货主"
+              options={activeOwners.map((item) => ({
+                value: item.ownerCode,
+                label: item.name && item.name !== item.ownerCode ? `${item.ownerCode} · ${item.name}` : item.ownerCode,
+              }))}
+              notFoundContent={<Typography.Text type="secondary">还没有在用的货主。到货主页建档。</Typography.Text>}
+            />
+          </Form.Item>
+        ) : null}
         <Form.Item
           name="delta"
           label="数量变化"

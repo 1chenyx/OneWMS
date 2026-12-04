@@ -254,21 +254,22 @@ const RECEIVED = () => ['received'] as const;
 /** 复核入口：拣货开着等拣完，否则波次，再否则刚创建的单直接复核 */
 const REVIEW_FROM = (m: Modules) =>
   moduleOn(m, 'module.picking') ? ['picked']
-  : moduleOn(m, 'module.wave') ? ['waved']
-  : ['created'];
-/** 打包入口：复核开着等复核完，否则拣货，再否则波次/创建 */
+  : withBatch(m, moduleOn(m, 'module.wave') ? ['waved'] : ['created']);
+/** 打包入口：复核开着等复核完，否则拣货，再否则波次/创建。拣货关着时，已分播的单也停在这里。 */
 const PACK_FROM = (m: Modules) =>
   moduleOn(m, 'module.review') ? ['reviewed']
   : moduleOn(m, 'module.picking') ? ['picked']
-  : moduleOn(m, 'module.wave') ? ['waved']
-  : ['created'];
+  : withBatch(m, moduleOn(m, 'module.wave') ? ['waved'] : ['created']);
 /** 装车入口：打包开着等打包完，否则复核/拣货，再否则波次/创建 */
 const LOAD_FROM = (m: Modules) =>
   moduleOn(m, 'module.pack') ? ['packed']
   : moduleOn(m, 'module.review') ? ['reviewed']
   : moduleOn(m, 'module.picking') ? ['picked']
-  : moduleOn(m, 'module.wave') ? ['waved']
-  : ['created'];
+  : withBatch(m, moduleOn(m, 'module.wave') ? ['waved'] : ['created']);
+
+function withBatch(m: Modules, states: readonly string[]): readonly string[] {
+  return moduleOn(m, 'module.batchpick') ? [...states, 'batched'] : states;
+}
 
 export function QcPage() {
   return (

@@ -9,6 +9,7 @@
  * 本文件是本包公共 API 的唯一出口；分层规则见 docs/ARCHITECTURE.md。
  */
 export { WmsDomain, WmsWorkspace } from './wms.js';
+export { installedModuleSettings } from './template-baseline.js';
 
 export { SkuView, type SkuRecord } from './views/sku-view.js';
 export { ProductView, type ProductRecord } from './views/product-view.js';
@@ -182,6 +183,8 @@ export { getReturnable } from './queries/return-queries.js';
 export { getReplenishment } from './queries/replenish-queries.js';
 export type { ReplenishmentSuggestion } from './queries/replenish-queries.js';
 export { listWarehouses, listWarehouseStock, presentDefaultLocation, presentLocation } from './queries/warehouse-queries.js';
+export { listOwners } from './queries/owner-queries.js';
+export { OwnerView, type OwnerRecord } from './views/owner-view.js';
 export { listCarriers, listShipments } from './queries/carrier-queries.js';
 export { listZones } from './queries/zone-queries.js';
 export type { ZoneListRow } from './queries/zone-queries.js';
@@ -202,6 +205,8 @@ export type { ListPage } from './queries/page.js';
 export { listPickingsWithLines, withPickingLines } from './queries/picking-queries.js';
 export { getWave, listWaves } from './queries/wave-queries.js';
 export type { WaveDetail, WaveOrderView, WaveSummary, WaveWalkLine } from './queries/wave-queries.js';
+export { getBatch, listBatches } from './queries/batch-queries.js';
+export type { BatchDetail, BatchOrderView, BatchSummary, BatchWalkLine } from './queries/batch-queries.js';
 export type { PickingWithLines, PickingLineWithMeta } from './queries/picking-queries.js';
 export {
   getAlertSummary,
@@ -339,6 +344,13 @@ export {
   WarehouseDisabledError,
   WarehouseAlreadyExistsError,
   WarehouseNotFoundError,
+  OwnerDisabledError,
+  OwnerRequiredError,
+  OwnerAlreadyExistsError,
+  OwnerNotFoundError,
+  OwnerArchivedError,
+  PutawayDirectedError,
+  PutawayNoSlotError,
   CarrierDisabledError,
   CarrierAlreadyExistsError,
   CarrierNotFoundError,
@@ -411,6 +423,20 @@ export {
   WaveMembersMovedError,
   WavePickUnavailableError,
   WaveEffectSplitError,
+  BatchDisabledError,
+  BatchNotFoundError,
+  BatchExistsError,
+  BatchNoOrdersError,
+  BatchOrderStateError,
+  BatchOrderTakenError,
+  BatchWaveConflictError,
+  BatchNotOpenError,
+  BatchMembersMovedError,
+  BatchPickUnavailableError,
+  BatchEffectSplitError,
+  BatchTooManyError,
+  BatchRequiredError,
+  BatchPickError,
   ReviewRequiredError,
   PackRequiredError,
   LoadRequiredError,

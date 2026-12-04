@@ -23,6 +23,7 @@ export const NUMBERING_PLACES = [
   { id: 'order.return.out', label: '退供单', group: '作业', fallback: 'RTS-{yyyyMMdd}-{seq:4}' },
   { id: 'picking', label: '拣货单', group: '作业', fallback: 'PK-{yyyyMMdd}-{seq:3}' },
   { id: 'wave', label: '波次', group: '作业', fallback: 'WV-{yyyyMMdd}-{seq:3}' },
+  { id: 'batch', label: '分播', group: '作业', fallback: 'SD-{yyyyMMdd}-{seq:3}' },
   { id: 'stocktake', label: '盘点单', group: '作业', fallback: 'ST-{yyyyMMdd}-{seq:3}' },
   { id: 'transfer', label: '调拨单', group: '作业', fallback: 'TR-{yyyyMMdd}-{seq:3}' },
   { id: 'scrap', label: '报损单', group: '作业', fallback: 'SC-{yyyyMMdd}-{seq:3}' },
@@ -34,6 +35,7 @@ export const NUMBERING_PLACES = [
   { id: 'warehouse', label: '仓库', group: '档案', fallback: 'WH-{seq:2}' },
   { id: 'zone', label: '库区', group: '档案', fallback: 'ZN-{seq:2}' },
   { id: 'lpn', label: '托盘', group: '档案', fallback: 'LPN-{seq:4}' },
+  { id: 'owner', label: '货主', group: '档案', fallback: 'OW-{seq:3}' },
 ] as const;
 
 export type NumberPlaceId = (typeof NUMBERING_PLACES)[number]['id'];

@@ -14,7 +14,7 @@ function gapText(row: ReleaseOrderView): string {
 }
 
 /**
- * 订单释放。按可承诺量整单放行，不占库存。
+ * 订单释放。看可用库存够不够发整张单，够了才放行。不占库存。
  * 模块关掉后不再给放行按钮。还在待释放的单由出库清单打开时放行。
  */
 export default function ReleasePage() {
@@ -56,7 +56,7 @@ export default function ReleasePage() {
     { title: '单号', dataIndex: 'orderNo', onCell: monoCell },
     { title: '优先级', dataIndex: 'priority', width: 88 },
     {
-      title: '可承诺量',
+      title: '够不够发',
       render: (_, row) => (row.ok ? '够' : gapText(row)),
     },
     {
@@ -80,7 +80,7 @@ export default function ReleasePage() {
     <div className="app-fill list-page" style={{ display: 'flex', flexDirection: 'column', gap: 16, flex: 1, minHeight: 0 }}>
       <PageHeader
         title="释放"
-        subtitle="按可承诺量把待释放的出库单整单放行。不够的留在这里，不拆行，也不占库存。"
+        subtitle="看可用库存够不够发整张单。够了点放行，变成已释放，才能组波或拣货。不够的整张留下，不拆行，也不占库存。"
         extra={
           enabled ? (
             <Button type="primary" loading={run.isPending && run.variables?.orderNo === undefined} onClick={() => void releaseAll()}>
@@ -105,7 +105,7 @@ export default function ReleasePage() {
         <Alert
           type="info"
           showIcon
-          message="订单释放已关闭。新的出库单直接按原流程走。还在待释放的单会在打开出库清单时自动放行。"
+          message="订单释放已关闭。新的出库单不再等放行，建完就走后面的步骤。还在待释放的单会在打开出库单时自动放行。"
         />
       )}
     </div>

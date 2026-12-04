@@ -69,6 +69,18 @@ export function wavedToPickingEffects<E extends string>(
   });
 }
 
+/** 每张单在 batched→picking 上选中的第一条边的 effect。没有这条边则是 undefined。 */
+export function batchedToPickingEffects<E extends string>(
+  edges: readonly WhenEdge<E>[],
+  orders: readonly Record<string, unknown>[],
+  evalWhen: (when: unknown, fields: Record<string, unknown>) => boolean,
+): (E | undefined)[] {
+  return orders.map((order) => {
+    const active = edges.filter((edge) => evalWhen(edge.when, order));
+    return active.find((edge) => edge.from === 'batched' && edge.to === 'picking')?.effect;
+  });
+}
+
 export function effectsMatch(effects: readonly (string | undefined)[]): boolean {
   if (effects.length === 0) return true;
   return effects.every((effect) => effect === effects[0]);

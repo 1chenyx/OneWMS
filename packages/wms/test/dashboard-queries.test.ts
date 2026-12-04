@@ -168,13 +168,15 @@ describe('运营看板：作业积压', () => {
   it('未结束的入库、出库、盘点、调拨、报损、波次分开计数', async () => {
     await ws.tools.invoke('wms.sku.create', { skuCode: 'A-1', name: '螺丝' });
     await ws.tools.invoke('wms.location.create', { locationCode: 'A-01', name: 'A 区' });
+    await ws.tools.invoke('wms.location.create', { locationCode: 'C-03', name: '盘点区' });
     await receive('A-1', 10);
     await ws.tools.invoke('wms.order.create', { direction: 'in', lines: [{ skuCode: 'A-1', quantity: 1 }] });
     const outbound = (await ws.tools.invoke('wms.order.create', {
       direction: 'out',
       lines: [{ skuCode: 'A-1', quantity: 1 }],
     })) as { orderNo: string };
-    await ws.tools.invoke('wms.stocktake.create', {});
+    // 全场盘点会锁住 DEFAULT，后面的调拨发不出去。盘点只圈一个用不到的库位。
+    await ws.tools.invoke('wms.stocktake.create', { locationCodes: ['C-03'] });
     const transfer = (await ws.tools.invoke('wms.transfer.create', {
       lines: [{ skuCode: 'A-1', quantity: 1, fromLocationCode: 'DEFAULT', toLocationCode: 'A-01' }],
     })) as { transferNo: string };

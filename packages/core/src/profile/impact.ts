@@ -1,3 +1,5 @@
+import type { ModuleManifest } from '../modules/manifest-types.js';
+import type { ParameterProperty } from '../bus/schema-validator.js';
 import type { ValidationIssue } from './validate.js';
 import type { ProfileSnapshot } from './profile-types.js';
 
@@ -58,6 +60,7 @@ export function buildImpactReport(
   before: ProfileSnapshot,
   after: ProfileSnapshot,
   warnings: ValidationIssue[] = [],
+  manifestOf?: (id: string) => ModuleManifest | undefined,
 ): ImpactReport {
   const items: ImpactItem[] = [];
 
@@ -194,20 +197,33 @@ export function buildImpactReport(
     if (!b || !a) continue;
 
     if (b.enabled !== a.enabled) {
+      const manifest = manifestOf?.(modId);
+      const name = manifest?.name ?? modId;
+      const sentence = manifest?.toggleEffect?.[a.enabled ? 'on' : 'off'];
       items.push({
         severity: 'info',
         kind: a.enabled ? 'module.enabled' : 'module.disabled',
         target: modId,
-        description: `模块「${modId}」${a.enabled ? '启用' : '停用'}——引用其开关的流程条件将随之变化`,
+        description: sentence
+          ? `${a.enabled ? '打开' : '关掉'}「${name}」。${sentence}。已经做完的单据不变。`
+          : `模块「${name}」${a.enabled ? '启用' : '停用'}——引用其开关的流程条件将随之变化`,
       });
     }
-    if (JSON.stringify(b.settings) !== JSON.stringify(a.settings)) {
-      items.push({
-        severity: 'info',
-        kind: 'module.settings',
-        target: modId,
-        description: `模块「${modId}」的参数被修改`,
-      });
+    if (JSON.stringify(b.settings ?? {}) !== JSON.stringify(a.settings ?? {})) {
+      const manifest = manifestOf?.(modId);
+      const lines = settingLines(manifest, b.settings ?? {}, a.settings ?? {});
+      if (lines.length === 0) {
+        items.push({
+          severity: 'info',
+          kind: 'module.settings',
+          target: modId,
+          description: `模块「${manifest?.name ?? modId}」的参数被修改`,
+        });
+      } else {
+        for (const line of lines) {
+          items.push({ severity: 'info', kind: 'module.settings', target: modId, description: line });
+        }
+      }
     }
   }
 
@@ -217,6 +233,48 @@ export function buildImpactReport(
   }
 
   return { summary: summarize(items), items };
+}
+
+function settingLines(
+  manifest: ModuleManifest | undefined,
+  before: Record<string, unknown>,
+  after: Record<string, unknown>,
+): string[] {
+  const props = manifest?.settings?.schema.properties ?? {};
+  const name = manifest?.name;
+  const keys = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort((a, b) => a.localeCompare(b));
+  const lines: string[] = [];
+  for (const key of keys) {
+    if (JSON.stringify(before[key]) === JSON.stringify(after[key])) continue;
+    const sentence = settingSentence(props[key], key, after[key]);
+    lines.push(sentence.standalone || !name ? sentence.text : `「${name}」${sentence.text}`);
+  }
+  return lines;
+}
+
+function settingSentence(
+  prop: ParameterProperty | undefined,
+  key: string,
+  value: unknown,
+): { text: string; standalone: boolean } {
+  if (prop && (typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number')) {
+    const mapped = prop.valueText?.[String(value)];
+    if (mapped) return { text: mapped, standalone: true };
+  }
+  if (value && typeof value === 'object') {
+    if (Array.isArray(value) && prop?.itemText) {
+      const names = value.map((item) => prop.itemText?.[String(item)] ?? String(item));
+      const list = names.length > 0 ? names.join('、') : '一种都没有';
+      const lead = prop.changeText ?? '这项改了。';
+      return { text: `${lead}现在是：${list}。`, standalone: true };
+    }
+    if (prop?.changeText) return { text: prop.changeText, standalone: true };
+    return { text: `${prop?.label ?? key}改了。`, standalone: false };
+  }
+  const label = prop?.label ?? key;
+  if (typeof value === 'boolean') return { text: value ? `${label}打开。` : `${label}关掉。`, standalone: false };
+  if (value === undefined) return { text: `${label}清掉了。`, standalone: false };
+  return { text: `${label}改为 ${String(value)}。`, standalone: false };
 }
 
 function summarize(items: ImpactItem[]): string {

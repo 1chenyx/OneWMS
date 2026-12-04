@@ -4,6 +4,7 @@ import { DEFAULT_LOCATION_ID } from '../events/catalog.js';
 import { codeOfLocation, resolveLocation } from '../state/inventory-policy.js';
 import { toListPage, type ListPage } from './page.js';
 import { moneyAmount } from '../state/price-policy.js';
+import { ownerIdOf, ownerModuleOn } from '../state/owner-policy.js';
 import { assertWarehouseEnabled } from './warehouse-queries.js';
 
 export interface InventorySummaryRow {
@@ -22,14 +23,19 @@ export interface InventorySummaryRow {
   costPrice?: number;
   /** 库存金额 = 余量 × 成本价，到分。没标价时不出现 */
   stockValue?: number;
+  /** 货主。未归属时不出现。 */
+  ownerId?: string;
+  ownerCode?: string;
 }
 
 /** 按 SKU 汇总库存：跨库位求和。available = 余量 − 冻结 − 拣货占用。 */
 export function listInventorySummary(ws: WmsWorkspace): InventorySummaryRow[] {
-  const bySku = new Map<string, Omit<InventorySummaryRow, 'available' | 'reserved'>>();
+  const bySku = new Map<string, Omit<InventorySummaryRow, 'available' | 'reserved'> & { ownerKey: string }>();
   for (const row of ws.inventory.list()) {
+    const ownerKey = ownerIdOf(row.ownerId);
+    const key = `${row.skuId}\u0000${ownerKey}`;
     const sku = ws.skus.byId(row.skuId);
-    const current = bySku.get(row.skuId) ?? {
+    const current = bySku.get(key) ?? {
       skuId: row.skuId,
       skuCode: sku?.skuCode ?? '(未知)',
       name: sku?.name ?? '',
@@ -37,23 +43,27 @@ export function listInventorySummary(ws: WmsWorkspace): InventorySummaryRow[] {
       held: 0,
       reorderPoint: sku?.reorderPoint ?? 0,
       unit: sku?.unit ?? null,
+      ownerKey,
+      ...(ownerKey ? { ownerId: ownerKey, ownerCode: ws.owners.byId(ownerKey)?.ownerCode ?? ownerKey } : {}),
     };
     current.quantity += row.quantity;
-    bySku.set(row.skuId, current);
+    bySku.set(key, current);
   }
   for (const hold of ws.inventory.listHolds()) {
-    const current = bySku.get(hold.skuId);
+    const key = `${hold.skuId}\u0000${ownerIdOf(hold.ownerId)}`;
+    const current = bySku.get(key);
     if (current) current.held += hold.quantity;
   }
   return [...bySku.values()]
     .map((row) => {
-      const reserved = ws.inventory.reservedOfSku(row.skuId);
+      const reserved = ws.inventory.reservedOfSku(row.skuId, [], row.ownerKey);
+      const { ownerKey: _ownerKey, ...rest } = row;
       return withStockValue(
-        { ...row, reserved, available: row.quantity - row.held - reserved },
+        { ...rest, reserved, available: row.quantity - row.held - reserved },
         ws.skus.byId(row.skuId)?.costPrice,
       );
     })
-    .sort((a, b) => a.skuCode.localeCompare(b.skuCode));
+    .sort((a, b) => a.skuCode.localeCompare(b.skuCode) || (a.ownerCode ?? '').localeCompare(b.ownerCode ?? ''));
 }
 
 function withStockValue(row: InventorySummaryRow, costPrice: number | undefined): InventorySummaryRow {
@@ -72,10 +82,25 @@ export interface InventorySummaryPage extends ListPage<InventorySummaryRow> {
  */
 export function listInventorySummaryPage(
   ws: WmsWorkspace,
-  opts: { q?: string; skuCode?: string; lowOnly?: boolean; limit: number; offset: number },
+  opts: { q?: string; skuCode?: string; lowOnly?: boolean; ownerCode?: string; limit: number; offset: number },
 ): InventorySummaryPage {
-  const { rows, total, hasReserved } = ws.inventory.summaryPage(opts);
+  ws.sync();
+  const ownerId = resolveOwnerFilter(ws, opts.ownerCode);
+  if (ownerId === false) return { ...toListPage([], 0, opts.limit, opts.offset), hasReserved: false };
+  const { rows, total, hasReserved } = ws.inventory.summaryPage({
+    ...opts,
+    ...(ownerId !== undefined ? { ownerId } : {}),
+  });
   return { ...toListPage(rows, total, opts.limit, opts.offset), hasReserved };
+}
+
+/** 货主筛选。不传表示不筛；`__unassigned__` 或空串是未归属；未知编码是空页。 */
+function resolveOwnerFilter(ws: WmsWorkspace, ownerCode: string | undefined): string | undefined | false {
+  if (ownerCode === undefined) return undefined;
+  const code = ownerCode.trim();
+  if (code === '' || code === '__unassigned__') return '';
+  const owner = ws.owners.byCode(code);
+  return owner ? owner.id : false;
 }
 
 export interface LedgerRow {
@@ -136,6 +161,8 @@ export interface HoldListRow {
   quantity: number;
   reason: string;
   createdAt: string;
+  /** 货主编码。未归属时不出现。 */
+  ownerCode?: string;
 }
 
 /** 活动冻结清单；skuCode 是过滤器，未知编码返回空清单。 */
@@ -147,6 +174,7 @@ export function listHoldRows(ws: WmsWorkspace, skuCode?: string): HoldListRow[] 
   }
   return rows.map((hold) => {
     const sku = ws.skus.byId(hold.skuId);
+    const owner = hold.ownerId ? ws.owners.byId(hold.ownerId) : undefined;
     return {
       id: hold.id,
       skuId: hold.skuId,
@@ -155,6 +183,7 @@ export function listHoldRows(ws: WmsWorkspace, skuCode?: string): HoldListRow[] 
       quantity: hold.quantity,
       reason: hold.reason,
       createdAt: hold.createdAt,
+      ...(owner ? { ownerCode: owner.ownerCode } : {}),
     };
   });
 }
@@ -274,6 +303,8 @@ export interface InventorySliceRow {
   batchExpiryDate?: string | null;
   warehouseCode?: string | null;
   warehouseName?: string | null;
+  /** 货主编码。多货主关着或未归属时不出现。 */
+  ownerCode?: string;
   details: InventorySliceDetail[];
 }
 
@@ -295,6 +326,8 @@ interface SliceFact {
   batchNo: string;
   batchExpiryDate: string | null;
   quantity: number;
+  ownerId: string;
+  ownerCode: string | null;
 }
 
 /**
@@ -311,16 +344,22 @@ export function listInventorySlices(
     locationCode?: string;
     batchNo?: string;
     warehouseId?: string | null;
+    ownerCode?: string;
     limit: number;
     offset: number;
   },
 ): InventorySlicePage {
   ws.sync();
   if (opts.view === 'warehouse' || opts.warehouseId !== undefined) assertWarehouseEnabled(ws);
+  const ownerId = resolveOwnerFilter(ws, opts.ownerCode);
+  if (ownerId === false) {
+    return { view: opts.view, ...toListPage([], 0, opts.limit, opts.offset) };
+  }
   const locationId = opts.locationCode ? resolveLocation(ws, opts.locationCode).locationId : undefined;
   // 批次框是随打随筛的，按包含匹配；库位和仓库来自下拉，仍是精确匹配。
   const batchNo = opts.batchNo?.trim() || undefined;
   const needle = opts.q?.trim().toLowerCase() ?? '';
+  const splitOwner = ownerModuleOn(ws);
   const groups = new Map<string, SliceFact[]>();
   for (const row of ws.inventory.list()) {
     if (row.quantity === 0) continue;
@@ -328,23 +367,25 @@ export function listInventorySlices(
     if (batchNo !== undefined && !row.batchNo.includes(batchNo)) continue;
     const fact = sliceFact(ws, row);
     if (opts.warehouseId !== undefined && fact.warehouseId !== opts.warehouseId) continue;
+    if (ownerId !== undefined && fact.ownerId !== ownerId) continue;
     if (needle && !fact.skuCode.toLowerCase().includes(needle) && !fact.name.toLowerCase().includes(needle)) continue;
-    const key = sliceGroupKey(opts.view, fact);
+    const key = sliceGroupKey(opts.view, fact, splitOwner);
     const list = groups.get(key);
     if (list) list.push(fact);
     else groups.set(key, [fact]);
   }
   const rows = [...groups.values()]
-    .map((facts) => sliceRow(opts.view, facts))
+    .map((facts) => sliceRow(opts.view, facts, splitOwner))
     .sort((a, b) => compareSliceRows(opts.view, a, b));
   return { view: opts.view, ...toListPage(rows.slice(opts.offset, opts.offset + opts.limit), rows.length, opts.limit, opts.offset) };
 }
 
 function sliceFact(
   ws: WmsWorkspace,
-  row: { skuId: string; locationId: string; batchNo: string; batchExpiryDate: string | null; quantity: number },
+  row: { skuId: string; locationId: string; batchNo: string; batchExpiryDate: string | null; quantity: number; ownerId?: string },
 ): SliceFact {
   const sku = ws.skus.byId(row.skuId);
+  const ownerId = ownerIdOf(row.ownerId);
   const isDefault = row.locationId === DEFAULT_LOCATION_ID;
   const location = isDefault ? undefined : ws.locations.byId(row.locationId);
   const warehouse = location?.warehouseId ? ws.warehouses.byId(location.warehouseId) : undefined;
@@ -362,17 +403,20 @@ function sliceFact(
     batchNo: row.batchNo,
     batchExpiryDate: row.batchExpiryDate,
     quantity: row.quantity,
+    ownerId,
+    ownerCode: ownerId ? (ws.owners.byId(ownerId)?.ownerCode ?? ownerId) : null,
   };
 }
 
-function sliceGroupKey(view: InventorySliceView, fact: SliceFact): string {
-  if (view === 'location') return `${fact.skuId}\u0000${fact.locationId}`;
-  if (view === 'batch') return `${fact.skuId}\u0000${fact.batchNo}`;
-  if (view === 'warehouse') return `${fact.warehouseId ?? ''}\u0000${fact.skuId}`;
-  return fact.skuId;
+function sliceGroupKey(view: InventorySliceView, fact: SliceFact, splitOwner: boolean): string {
+  const owner = splitOwner ? `${fact.ownerId}\u0000` : '';
+  if (view === 'location') return `${owner}${fact.skuId}\u0000${fact.locationId}`;
+  if (view === 'batch') return `${owner}${fact.skuId}\u0000${fact.batchNo}`;
+  if (view === 'warehouse') return `${owner}${fact.warehouseId ?? ''}\u0000${fact.skuId}`;
+  return `${owner}${fact.skuId}`;
 }
 
-function sliceRow(view: InventorySliceView, facts: SliceFact[]): InventorySliceRow {
+function sliceRow(view: InventorySliceView, facts: SliceFact[], splitOwner: boolean): InventorySliceRow {
   const head = facts[0]!;
   const details = facts
     .map((fact) => ({
@@ -385,11 +429,12 @@ function sliceRow(view: InventorySliceView, facts: SliceFact[]): InventorySliceR
     .sort((a, b) => a.locationCode.localeCompare(b.locationCode) || a.batchNo.localeCompare(b.batchNo));
   const expiry = details.find((detail) => detail.batchExpiryDate)?.batchExpiryDate ?? null;
   const row: InventorySliceRow = {
-    key: sliceGroupKey(view, head),
+    key: sliceGroupKey(view, head, splitOwner),
     skuCode: head.skuCode,
     name: head.name,
     unit: head.unit,
     quantity: facts.reduce((sum, fact) => sum + fact.quantity, 0),
+    ...(splitOwner && head.ownerCode ? { ownerCode: head.ownerCode } : {}),
     details,
   };
   if (view === 'location') {
@@ -513,17 +558,14 @@ export function auditInventory(ws: WmsWorkspace): InventoryAuditReport {
   };
 }
 
+/**
+ * 库位、批次、仓库把视角键放在前面，同一组挨在一起。
+ * 按批次不再先按商品把同一批拆开。未分仓的仓库编码为空，排在已分仓之后。
+ */
 function compareSliceRows(view: InventorySliceView, a: InventorySliceRow, b: InventorySliceRow): number {
-  if (view === 'location') {
-    return (a.locationCode ?? '').localeCompare(b.locationCode ?? '') || a.skuCode.localeCompare(b.skuCode);
-  }
-  if (view === 'batch') {
-    return a.skuCode.localeCompare(b.skuCode) || (a.batchNo ?? '').localeCompare(b.batchNo ?? '');
-  }
-  if (view === 'warehouse') {
-    const warehouseOrder =
-      (a.warehouseCode ?? '\uffff').localeCompare(b.warehouseCode ?? '\uffff');
-    return warehouseOrder || a.skuCode.localeCompare(b.skuCode);
-  }
-  return a.skuCode.localeCompare(b.skuCode);
+  const sku = a.skuCode.localeCompare(b.skuCode) || (a.ownerCode ?? '').localeCompare(b.ownerCode ?? '');
+  if (view === 'location') return (a.locationCode ?? '').localeCompare(b.locationCode ?? '') || sku;
+  if (view === 'batch') return (a.batchNo ?? '').localeCompare(b.batchNo ?? '') || sku;
+  if (view === 'warehouse') return (a.warehouseCode ?? '\uffff').localeCompare(b.warehouseCode ?? '\uffff') || sku;
+  return sku;
 }

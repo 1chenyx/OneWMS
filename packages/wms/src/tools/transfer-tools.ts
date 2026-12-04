@@ -20,6 +20,7 @@ import {
   resolveLocation,
 } from '../state/inventory-policy.js';
 import { appendSerialPlans, planDocumentSerials, takeLineSerials } from '../state/serial-policy.js';
+import { ownerEventField, ownerIdOf, resolveWriteOwner } from '../state/owner-policy.js';
 import { assertLocationsNotCounting } from '../state/stocktake-lock.js';
 import { getTransferDetail, listTransfers } from '../queries/transfer-queries.js';
 import { def, type WorkspaceResolver } from './tool-def.js';
@@ -78,11 +79,12 @@ export function createTransferTools(resolveWorkspace: WorkspaceResolver): ToolDe
     toWarehouseCode?: string;
     transferNo?: string;
     note?: string;
+    ownerCode?: string;
   }> = {
     id: 'wms.transfer.create',
     label: '创建调拨单',
     description:
-      '创建一张调拨单（跨仓/跨库位两阶段转移）。每行 = SKU + 源库位 + 目标库位 + 批次 + 数量；源目标库位不能相同（同库位移动请用移库）。fromWarehouseCode / toWarehouseCode 是可选的仓库归属（仅展示与筛选，库存按行的库位走）。生命周期：新建（created）→ wms.transfer.ship 发货（源库位扣减，reason: transfer:单号）→ 在途（inTransit）→ wms.transfer.receive 收货（目标库位加增）→ 已完成；新建阶段可用 wms.transfer.cancel 取消（不动库存）。序列号模块开着时，按序列号管理的 SKU 必须带齐 serials，建单占用、发货才出库、收货才进目标库位。模块关着不能带 serials，按数量调拨。在托盘上的号要先卸下。',
+      '创建一张调拨单（跨仓/跨库位两阶段转移）。每行 = SKU + 源库位 + 目标库位 + 批次 + 数量；源目标库位不能相同（同库位移动请用移库）。fromWarehouseCode / toWarehouseCode 是可选的仓库归属（仅展示与筛选，库存按行的库位走）。生命周期：新建（created）→ wms.transfer.ship 发货（源库位扣减，reason: transfer:单号）→ 在途（inTransit）→ wms.transfer.receive 收货（目标库位加增）→ 已完成；新建阶段可用 wms.transfer.cancel 取消（不动库存）。序列号模块开着时，按序列号管理的 SKU 必须带齐 serials，建单占用、发货才出库、收货才进目标库位。模块关着不能带 serials，按数量调拨。在托盘上的号要先卸下。module.owner 启用时必须传 ownerCode，发货和收货都记在这个货主上。',
     permission: 'write',
     parameters: {
       type: 'object',
@@ -97,6 +99,7 @@ export function createTransferTools(resolveWorkspace: WorkspaceResolver): ToolDe
         toWarehouseCode: { type: 'string', description: '目标仓库编码（可选，仅展示归类）' },
         transferNo: { type: 'string', description: '调拨单号（可选。不传或空着按编号规则生成）' },
         note: { type: 'string', description: '备注（可选）' },
+        ownerCode: { type: 'string', description: '货主编码（module.owner 启用时必填）' },
       },
       required: ['lines'],
     },
@@ -104,6 +107,7 @@ export function createTransferTools(resolveWorkspace: WorkspaceResolver): ToolDe
       const ws: WmsWorkspace = resolveWorkspace(ctx.workspaceId);
       ws.sync();
       if (!params.lines || params.lines.length === 0) throw new TransferNoLinesError();
+      const ownerId = resolveWriteOwner(ws, params.ownerCode);
       const seen = new Set<string>();
       const lines = params.lines.map((line) => resolveLine(ws, line, seen));
       const resolveWarehouse = (code: string | undefined): string | null => {
@@ -122,6 +126,7 @@ export function createTransferTools(resolveWorkspace: WorkspaceResolver): ToolDe
         toWarehouseId: resolveWarehouse(params.toWarehouseCode),
         lines,
         note: params.note,
+        ...ownerEventField(ownerId),
       });
       ws.sync();
       return {
@@ -157,7 +162,7 @@ export function createTransferTools(resolveWorkspace: WorkspaceResolver): ToolDe
       for (const line of lines) {
         const sku = ws.skus.byId(line.skuId);
         if (!sku) throw new SkuNotFoundError(line.skuId);
-        const available = ws.inventory.quantityOf(line.skuId, line.fromLocationId, line.batchNo);
+        const available = ws.inventory.quantityOf(line.skuId, line.fromLocationId, line.batchNo, ownerIdOf(tr.ownerId));
         if (available + QTY_EPS < line.quantity) {
           throw new InsufficientStockError(sku.skuCode, -line.quantity, available);
         }
@@ -205,6 +210,7 @@ export function createTransferTools(resolveWorkspace: WorkspaceResolver): ToolDe
             locationId: line.fromLocationId,
             locationCode: codeOfLocation(ws, line.fromLocationId),
             batchNo: line.batchNo,
+            ...ownerEventField(tr.ownerId),
           });
         }
         appendSerialPlans(ctx, serialPlans);
@@ -266,6 +272,7 @@ export function createTransferTools(resolveWorkspace: WorkspaceResolver): ToolDe
             locationId: line.toLocationId,
             locationCode: codeOfLocation(ws, line.toLocationId),
             batchNo: line.batchNo,
+            ...ownerEventField(tr.ownerId),
           });
         }
         appendSerialPlans(ctx, serialPlans);

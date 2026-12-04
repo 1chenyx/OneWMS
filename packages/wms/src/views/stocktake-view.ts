@@ -47,6 +47,8 @@ export interface StocktakeLineRecord {
   readonly expectedQty: number;
   /** 实盘数；NULL = 未盘 */
   readonly countedQty: number | null;
+  /** 货主。未归属时不出现这个键。 */
+  readonly ownerId?: string;
 }
 
 interface StocktakeRow {
@@ -65,6 +67,15 @@ interface StocktakeLineRow {
   batch_no: string;
   expected_qty: number;
   counted_qty: number | null;
+  owner_id: string;
+}
+
+function lineOwner(value: string | null | undefined): string {
+  return typeof value === 'string' && value.length > 0 ? value : '';
+}
+
+function lineId(stocktakeId: string, skuId: string, locationId: string, batchNo: string, ownerId: string): string {
+  return `${stocktakeId}:${skuId}:${locationId}:${batchNo}:${ownerId || '~'}`;
 }
 
 function rowToRecord(row: StocktakeRow): StocktakeRecord {
@@ -109,19 +120,21 @@ export class StocktakeView {
         // 账面快照行：范围内余量 > 0 的桶（零余量桶无盘点意义——货架上真有货
         // 而账面为零，count 工具会补行记盘盈）。scope 过滤 + 现值快照。
         const insertLine = this.db.prepare(
-          `INSERT INTO wms_stocktake_line (id, workspace_id, stocktake_id, sku_id, location_id, batch_no, expected_qty, counted_qty)
-           VALUES (?, ?, ?, ?, ?, ?, ?, NULL)`,
+          `INSERT INTO wms_stocktake_line (id, workspace_id, stocktake_id, sku_id, location_id, batch_no, owner_id, expected_qty, counted_qty)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
         );
         for (const r of this.inventory.list()) {
           if (r.quantity <= 0) continue;
           if (p.locationIds && !p.locationIds.includes(r.locationId)) continue;
+          const ownerId = lineOwner(r.ownerId);
           insertLine.run(
-            `${p.stocktakeId}:${r.skuId}:${r.locationId}:${r.batchNo}`,
+            lineId(p.stocktakeId, r.skuId, r.locationId, r.batchNo, ownerId),
             this.workspaceId,
             p.stocktakeId,
             r.skuId,
             r.locationId,
             r.batchNo,
+            ownerId,
             r.quantity,
           );
         }
@@ -133,18 +146,19 @@ export class StocktakeView {
         // 或创建后才入库的桶）；已有行只覆盖实盘数（同桶重盘，后到者胜）。
         this.db
           .prepare(
-            `INSERT INTO wms_stocktake_line (id, workspace_id, stocktake_id, sku_id, location_id, batch_no, expected_qty, counted_qty)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            `INSERT INTO wms_stocktake_line (id, workspace_id, stocktake_id, sku_id, location_id, batch_no, owner_id, expected_qty, counted_qty)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
              ON CONFLICT (id) DO UPDATE SET counted_qty = excluded.counted_qty`,
           )
           .run(
-            `${p.stocktakeId}:${p.skuId}:${p.locationId}:${p.batchNo}`,
+            lineId(p.stocktakeId, p.skuId, p.locationId, p.batchNo, lineOwner(p.ownerId)),
             this.workspaceId,
             p.stocktakeId,
             p.skuId,
             p.locationId,
             p.batchNo,
-            this.inventory.quantityOf(p.skuId, p.locationId, p.batchNo),
+            lineOwner(p.ownerId),
+            this.inventory.quantityOf(p.skuId, p.locationId, p.batchNo, lineOwner(p.ownerId)),
             p.countedQty,
           );
         break;
@@ -189,9 +203,9 @@ export class StocktakeView {
   lines(stocktakeId: string): StocktakeLineRecord[] {
     const rows = this.db
       .prepare<unknown[], StocktakeLineRow>(
-        `SELECT sku_id, location_id, batch_no, expected_qty, counted_qty
+        `SELECT sku_id, location_id, batch_no, owner_id, expected_qty, counted_qty
          FROM wms_stocktake_line WHERE workspace_id = ? AND stocktake_id = ?
-         ORDER BY sku_id, location_id, batch_no`,
+         ORDER BY sku_id, location_id, batch_no, owner_id`,
       )
       .all(this.workspaceId, stocktakeId) as unknown as StocktakeLineRow[];
     return rows.map((r) => ({
@@ -200,6 +214,7 @@ export class StocktakeView {
       batchNo: r.batch_no,
       expectedQty: r.expected_qty,
       countedQty: r.counted_qty,
+      ...(r.owner_id ? { ownerId: r.owner_id } : {}),
     }));
   }
 

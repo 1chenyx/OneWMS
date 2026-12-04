@@ -75,6 +75,61 @@ export class WarehouseNotFoundError extends CoreError {
   }
 }
 
+/** 多货主已关闭 */
+export class OwnerDisabledError extends CoreError {
+  constructor() {
+    super('WMS_OWNER_DISABLED', '多货主已关闭（module.owner）。历史库存还在；请在模块里重新启用后再指定货主。');
+  }
+}
+
+/** 多货主开着，但这次没写货主 */
+export class OwnerRequiredError extends CoreError {
+  constructor() {
+    super('WMS_OWNER_REQUIRED', '多货主已开启，要指定货主。');
+  }
+}
+
+/** 货主编码已存在 */
+export class OwnerAlreadyExistsError extends CoreError {
+  constructor(ownerCode: string) {
+    super('WMS_OWNER_EXISTS', `货主编码已存在: ${ownerCode}`);
+  }
+}
+
+/** 货主不存在 */
+export class OwnerNotFoundError extends CoreError {
+  constructor(ownerCode: string) {
+    super('WMS_OWNER_NOT_FOUND', `货主不存在: ${ownerCode}`);
+  }
+}
+
+/** 货主已归档 */
+export class OwnerArchivedError extends CoreError {
+  constructor(ownerCode: string) {
+    super('WMS_OWNER_ARCHIVED', `货主已归档: ${ownerCode}`);
+  }
+}
+
+/** 定向上架开着，手填的库位和系统建议不一致 */
+export class PutawayDirectedError extends CoreError {
+  constructor(orderNo: string, skuCode: string, expected: string, given: string) {
+    super(
+      'WMS_PUTAWAY_DIRECTED',
+      `入库单 ${orderNo} 的 ${skuCode} 必须上到系统指定的库位 ${expected}，不能改成 ${given}`,
+    );
+  }
+}
+
+/** 定向上架开着，但没有库位能接这桶货 */
+export class PutawayNoSlotError extends CoreError {
+  constructor(orderNo: string, skuCode: string, fromLocationCode: string, batchNo: string) {
+    super(
+      'WMS_PUTAWAY_NO_SLOT',
+      `入库单 ${orderNo} 的 ${skuCode}@${fromLocationCode}/${batchNo} 没有匹配的上架库位`,
+    );
+  }
+}
+
 /** 承运商模块已关闭 */
 export class CarrierDisabledError extends CoreError {
   constructor() {
@@ -1118,6 +1173,101 @@ export class WaveEffectSplitError extends CoreError {
       'WMS_WAVE_EFFECT_SPLIT',
       `波次 ${waveNo} 里的出库单在进入拣货时库存效果不一致。整波不动。先把条件改成同一种效果，再按波次拣货。`,
     );
+  }
+}
+
+export class BatchDisabledError extends CoreError {
+  constructor() {
+    super('WMS_BATCH_DISABLED', '分播已关闭。新的出库单不用按格口分。');
+  }
+}
+
+export class BatchNotFoundError extends CoreError {
+  constructor(batchNo: string) {
+    super('WMS_BATCH_NOT_FOUND', `没有这个分播批次：${batchNo}`);
+  }
+}
+
+export class BatchExistsError extends CoreError {
+  constructor(batchNo: string) {
+    super('WMS_BATCH_EXISTS', `分播批次号 ${batchNo} 已经有了`);
+  }
+}
+
+export class BatchNoOrdersError extends CoreError {
+  constructor() {
+    super('WMS_BATCH_NO_ORDERS', '分播至少要一张出库单');
+  }
+}
+
+export class BatchOrderStateError extends CoreError {
+  constructor(orderNo: string, state: string) {
+    super('WMS_BATCH_ORDER_STATE', `出库单 ${orderNo} 现在是「${state}」，只有已创建或已释放的出库单可以分播`);
+  }
+}
+
+export class BatchOrderTakenError extends CoreError {
+  constructor(orderNo: string, batchNo: string) {
+    super('WMS_BATCH_ORDER_TAKEN', `出库单 ${orderNo} 已经在分播批次 ${batchNo} 里`);
+  }
+}
+
+export class BatchWaveConflictError extends CoreError {
+  constructor(orderNo: string, waveNo: string) {
+    super('WMS_BATCH_IN_WAVE', `出库单 ${orderNo} 已经在波次 ${waveNo} 里，不能再分播。要分播就先取消那一波。`);
+  }
+}
+
+export class BatchNotOpenError extends CoreError {
+  constructor(batchNo: string, state: string) {
+    super('WMS_BATCH_NOT_OPEN', `分播批次 ${batchNo} 现在是「${state}」，不能再改`);
+  }
+}
+
+export class BatchMembersMovedError extends CoreError {
+  constructor(batchNo: string, orderNos: string) {
+    super(
+      'WMS_BATCH_MEMBERS_MOVED',
+      `分播批次 ${batchNo} 里的 ${orderNos} 已经离开已分播。取消这批后，把还要拣的单重新分。`,
+    );
+  }
+}
+
+export class BatchPickUnavailableError extends CoreError {
+  constructor(batchNo: string) {
+    super(
+      'WMS_BATCH_PICK_UNAVAILABLE',
+      `分播批次 ${batchNo} 的格口清单在分播页。拣货关着，各张单继续去复核、打包、装车或发货。`,
+    );
+  }
+}
+
+export class BatchEffectSplitError extends CoreError {
+  constructor(batchNo: string) {
+    super(
+      'WMS_BATCH_EFFECT_SPLIT',
+      `分播批次 ${batchNo} 里的出库单在进入拣货时库存效果不一致。整批不动。先把条件改成同一种效果，再开始分播。`,
+    );
+  }
+}
+
+export class BatchTooManyError extends CoreError {
+  constructor(count: number, limit: number) {
+    super('WMS_BATCH_TOO_MANY', `这一批有 ${count} 张出库单，格口上限是 ${limit}。少勾几张，或到规则里调高分播上限。`);
+  }
+}
+
+/** 分播开着时，不能用单据流转直接改成已分播。 */
+export class BatchRequiredError extends CoreError {
+  constructor(orderNo: string) {
+    super('WMS_BATCH_REQUIRED', `出库单 ${orderNo} 要分播的话，请到分播页勾上，不要直接改状态。`);
+  }
+}
+
+/** 单还在未拣的分播批次里，不能单独转入拣货。 */
+export class BatchPickError extends CoreError {
+  constructor(orderNo: string, batchNo: string) {
+    super('WMS_BATCH_PICK', `出库单 ${orderNo} 在分播批次 ${batchNo} 里。要整批一起拣，请到分播页点「开始分播」。`);
   }
 }
 

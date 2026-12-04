@@ -86,7 +86,9 @@ describe('规则页', () => {
     expect(screen.getByRole('heading', { name: '规则' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: '出库规则' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: '库区分类' })).not.toBeInTheDocument();
-    expect(screen.getByText(/单上不再另选/)).toBeInTheDocument();
+    expect(screen.getByText(/别的批次不会被自动拿走/)).toBeInTheDocument();
+    expect(screen.getByText(/没写效期的不算过期/)).toBeInTheDocument();
+    expect(screen.getByText(/只有明细里填了批次才看这条/)).toBeInTheDocument();
     expect(screen.getByRole('radio', { name: /严格桶/ })).toBeChecked();
     expect(screen.getByRole('switch', { name: '过期批次不能出' })).not.toBeChecked();
     expect(screen.getByRole('radio', { name: /指定批次可以换/ })).toBeChecked();
@@ -109,11 +111,12 @@ describe('规则页', () => {
       patch: [{ op: 'replace', path: '/modules/core.wms/settings/defaultAllocation', value: 'fifo' }],
       note: '规则：出库改为先进先出',
     });
-    const bar = await screen.findByRole('region', { name: '确认这次修改' });
-    expect(bar).toHaveTextContent('批次怎么扣改为先进先出');
-    expect(bar).toHaveTextContent('已经开出的单还是原来的批次');
-    expect(screen.getByRole('radio', { name: /先进先出/ })).toBeChecked();
-    expect(screen.getByRole('switch', { name: '过期批次不能出' })).toBeDisabled();
+    const dialog = await screen.findByRole('dialog', { name: '请确认这次修改' });
+    expect(screen.queryByRole('region', { name: '确认这次修改' })).not.toBeInTheDocument();
+    expect(dialog).toHaveTextContent('批次怎么扣改为先进先出');
+    expect(dialog).toHaveTextContent('已经开出的单还是原来的批次');
+    expect(screen.getByRole('radio', { name: /先进先出/, hidden: true })).toBeChecked();
+    expect(screen.getByRole('switch', { name: '过期批次不能出', hidden: true })).toBeDisabled();
 
     await applyReady();
     await user.click(screen.getByRole('button', { name: '生效' }));
@@ -136,8 +139,8 @@ describe('规则页', () => {
       patch: [{ op: 'replace', path: '/modules/core.wms/settings/blockExpiredOutbound', value: true }],
       note: '规则：打开过期批次拦截',
     });
-    expect(await screen.findByRole('region', { name: '确认这次修改' })).toHaveTextContent('打开过期拦截');
-    expect(screen.getByRole('switch', { name: '过期批次不能出' })).toBeChecked();
+    expect(await screen.findByRole('dialog', { name: '请确认这次修改' })).toHaveTextContent('打开过期拦截');
+    expect(screen.getByRole('switch', { name: '过期批次不能出', hidden: true })).toBeChecked();
   });
 
   it('指定批次能不能换也是仓库设置', async () => {
@@ -155,7 +158,7 @@ describe('规则页', () => {
       patch: [{ op: 'replace', path: '/modules/core.wms/settings/specifiedBatchConstraint', value: 'lock' }],
       note: '规则：指定批次改为不能换',
     });
-    expect(await screen.findByRole('region', { name: '确认这次修改' })).toHaveTextContent('写了批次的行改为不能换');
+    expect(await screen.findByRole('dialog', { name: '请确认这次修改' })).toHaveTextContent('写了批次的行改为不能换');
   });
 
   it('编号规则整对象提交，还没有 numbering 键时用 add', async () => {
@@ -193,8 +196,8 @@ describe('规则页', () => {
       patch: [{ op: 'add', path: '/modules/core.wms/settings/numbering', value }],
       note: '规则：编号 入库单',
     });
-    expect(await screen.findByRole('region', { name: '确认这次修改' })).toHaveTextContent('入库单改为 IN-{yyyy}-{seq:3}');
-    expect(screen.getByRole('radio', { name: /严格桶/ })).toBeDisabled();
+    expect(await screen.findByRole('dialog', { name: '请确认这次修改' })).toHaveTextContent('入库单改为 IN-{yyyy}-{seq:3}');
+    expect(screen.getByRole('radio', { name: /严格桶/, hidden: true })).toBeDisabled();
   });
 
   it('编号模板不合法时不能提交', async () => {
@@ -241,12 +244,12 @@ describe('规则页', () => {
       ],
       note: '规则：关掉收货区',
     });
-    const bar = await screen.findByRole('region', { name: '确认这次修改' });
-    expect(bar).toHaveTextContent('关掉收货区。之后不能新建收货区，原来的收货区不再限制作业');
-    expect(bar).toHaveTextContent('已经建好的库区还在');
-    expect(screen.getByRole('checkbox', { name: /收货区/ })).not.toBeChecked();
-    expect(screen.getByRole('radio', { name: /严格桶/ })).toBeDisabled();
-    expect(screen.getByRole('textbox', { name: '入库单编号模板' })).toBeDisabled();
+    const dialog = await screen.findByRole('dialog', { name: '请确认这次修改' });
+    expect(dialog).toHaveTextContent('关掉收货区。之后不能新建收货区，原来的收货区不再限制作业');
+    expect(dialog).toHaveTextContent('已经建好的库区还在');
+    expect(screen.getByRole('checkbox', { name: /收货区/, hidden: true })).not.toBeChecked();
+    expect(screen.getByRole('radio', { name: /严格桶/, hidden: true })).toBeDisabled();
+    expect(screen.getByRole('textbox', { name: '入库单编号模板', hidden: true })).toBeDisabled();
   });
 
   it('库区分类已经存过时用 replace', async () => {
@@ -283,7 +286,7 @@ describe('规则页', () => {
       ],
       note: '规则：打开存货区',
     });
-    expect(await screen.findByRole('region', { name: '确认这次修改' })).toHaveTextContent(
+    expect(await screen.findByRole('dialog', { name: '请确认这次修改' })).toHaveTextContent(
       '打开存货区。之后可以新建存货区',
     );
   });
@@ -302,7 +305,7 @@ describe('规则页', () => {
     await user.type(input, 'ITEM-{{seq:3}');
     expect(screen.getByRole('button', { name: '提交编号规则' })).toBeEnabled();
     await user.click(screen.getByRole('radio', { name: /先进先出/ }));
-    expect(screen.getByRole('button', { name: '提交编号规则' })).toBeDisabled();
-    expect(screen.getByRole('textbox', { name: '商品编号模板' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: '提交编号规则', hidden: true })).toBeDisabled();
+    expect(screen.getByRole('textbox', { name: '商品编号模板', hidden: true })).toBeDisabled();
   });
 });

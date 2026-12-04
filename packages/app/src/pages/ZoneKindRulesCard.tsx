@@ -60,6 +60,7 @@ export default function ZoneKindRulesCard({
       </Checkbox.Group>
       {rules.preview ? (
         <ChangeConfirm
+          dialog
           text={rules.preview.text}
           report={rules.report}
           confirming={rules.confirming}

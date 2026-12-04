@@ -28,6 +28,7 @@ import { createWmsTools } from './tools/wms-tools.js';
 import { createIntegrationProposeTool } from './tools/integration-propose-tool.js';
 import { createPutawayTools } from './tools/putaway-tools.js';
 import { isWmsEventType } from './events/catalog.js';
+import { withToggleEffect } from './toggle-effects.js';
 import { wmsManifest } from './wms-manifest.js';
 import { inboundPutawayPatch, putawayManifest } from './putaway-manifest.js';
 import { reversalManifest } from './reversal-manifest.js';
@@ -77,7 +78,12 @@ import { createReleaseTools } from './tools/release-tools.js';
 import { gs1Manifest } from './gs1-manifest.js';
 import { createGs1Tools } from './tools/gs1-tools.js';
 import { packagingManifest } from './packaging-manifest.js';
+import { batchpickManifest } from './batchpick-manifest.js';
+import { BatchView } from './views/batch-view.js';
 import { createPackagingTools } from './tools/packaging-tools.js';
+import { ownerManifest } from './owner-manifest.js';
+import { createOwnerTools } from './tools/owner-tools.js';
+import { OwnerView } from './views/owner-view.js';
 
 /**
  * WmsDomain —— 领域装配器：把仓储领域「挂载」到一个内核实例上。
@@ -128,6 +134,8 @@ export class WmsDomain {
   readonly #releaseManifest: ModuleManifest;
   readonly #gs1Manifest: ModuleManifest;
   readonly #packagingManifest: ModuleManifest;
+  readonly #batchpickManifest: ModuleManifest;
+  readonly #ownerManifest: ModuleManifest;
   readonly #cache = new Map<string, WmsWorkspace>();
 
   private constructor(core: OneCore) {
@@ -152,6 +160,7 @@ export class WmsDomain {
     const releaseToolDefs = createReleaseTools((id) => this.workspace(id));
     const gs1ToolDefs = createGs1Tools((id) => this.workspace(id));
     const packagingToolDefs = createPackagingTools((id) => this.workspace(id));
+    const ownerToolDefs = createOwnerTools((id) => this.workspace(id));
     for (const tool of [
       ...toolDefs,
       ...putawayToolDefs,
@@ -167,6 +176,7 @@ export class WmsDomain {
       ...releaseToolDefs,
       ...gs1ToolDefs,
       ...packagingToolDefs,
+      ...ownerToolDefs,
     ]) {
       bus.register(tool);
     }
@@ -198,32 +208,39 @@ export class WmsDomain {
     this.#releaseManifest = releaseManifest(releaseToolDefs);
     this.#gs1Manifest = gs1Manifest(gs1ToolDefs);
     this.#packagingManifest = packagingManifest(packagingToolDefs);
-    core.exposeModuleRegistry().registerManifest(this.#manifest);
-    core.exposeModuleRegistry().registerManifest(this.#putawayManifest);
-    core.exposeModuleRegistry().registerManifest(this.#reversalManifest);
-    core.exposeModuleRegistry().registerManifest(this.#partialManifest);
-    core.exposeModuleRegistry().registerManifest(this.#reservationManifest);
-    core.exposeModuleRegistry().registerManifest(this.#returnManifest);
-    core.exposeModuleRegistry().registerManifest(this.#asnManifest);
-    core.exposeModuleRegistry().registerManifest(this.#replenishManifest);
-    core.exposeModuleRegistry().registerManifest(this.#warehouseManifest);
-    core.exposeModuleRegistry().registerManifest(this.#zoneManifest);
-    core.exposeModuleRegistry().registerManifest(this.#serialManifest);
-    core.exposeModuleRegistry().registerManifest(this.#lpnManifest);
-    core.exposeModuleRegistry().registerManifest(this.#pickingManifest);
-    core.exposeModuleRegistry().registerManifest(this.#qcManifest);
-    core.exposeModuleRegistry().registerManifest(this.#waveManifest);
-    core.exposeModuleRegistry().registerManifest(this.#packManifest);
-    core.exposeModuleRegistry().registerManifest(this.#loadManifest);
-    core.exposeModuleRegistry().registerManifest(this.#reviewManifest);
-    core.exposeModuleRegistry().registerManifest(this.#reportManifest);
-    core.exposeModuleRegistry().registerManifest(this.#scenarioManifest);
-    core.exposeModuleRegistry().registerManifest(this.#rbacManifest);
-    core.exposeModuleRegistry().registerManifest(this.#priceManifest);
-    core.exposeModuleRegistry().registerManifest(this.#carrierManifest);
-    core.exposeModuleRegistry().registerManifest(this.#releaseManifest);
-    core.exposeModuleRegistry().registerManifest(this.#gs1Manifest);
-    core.exposeModuleRegistry().registerManifest(this.#packagingManifest);
+    this.#batchpickManifest = batchpickManifest();
+    this.#ownerManifest = ownerManifest(ownerToolDefs);
+    const register = (manifest: ModuleManifest) => {
+      core.exposeModuleRegistry().registerManifest(withToggleEffect(manifest));
+    };
+    register(this.#manifest);
+    register(this.#putawayManifest);
+    register(this.#reversalManifest);
+    register(this.#partialManifest);
+    register(this.#reservationManifest);
+    register(this.#returnManifest);
+    register(this.#asnManifest);
+    register(this.#replenishManifest);
+    register(this.#warehouseManifest);
+    register(this.#zoneManifest);
+    register(this.#serialManifest);
+    register(this.#lpnManifest);
+    register(this.#pickingManifest);
+    register(this.#qcManifest);
+    register(this.#waveManifest);
+    register(this.#packManifest);
+    register(this.#loadManifest);
+    register(this.#reviewManifest);
+    register(this.#reportManifest);
+    register(this.#scenarioManifest);
+    register(this.#rbacManifest);
+    register(this.#priceManifest);
+    register(this.#carrierManifest);
+    register(this.#releaseManifest);
+    register(this.#gs1Manifest);
+    register(this.#packagingManifest);
+    register(this.#batchpickManifest);
+    register(this.#ownerManifest);
   }
 
   /** 把领域挂到内核上（幂等心智：attach 两次 = 工具覆盖注册 + 表 IF NOT EXISTS + 目录覆盖登记） */
@@ -265,6 +282,8 @@ export class WmsDomain {
         this.#releaseManifest,
         this.#gs1Manifest,
         this.#packagingManifest,
+        this.#batchpickManifest,
+        this.#ownerManifest,
       );
       this.#cache.set(workspaceId, ws);
     }
@@ -305,6 +324,7 @@ export class WmsWorkspace {
   readonly scraps: ScrapView;
   readonly pickings: PickingView;
   readonly waves: WaveView;
+  readonly batches: BatchView;
   readonly warehouses: WarehouseView;
   readonly zones: ZoneView;
   readonly serials: SerialView;
@@ -314,6 +334,7 @@ export class WmsWorkspace {
   readonly carriers: CarrierView;
   readonly gtins: GtinView;
   readonly packs: PackView;
+  readonly owners: OwnerView;
 
   readonly #facade: WorkspaceFacade;
   readonly #db: Database.Database;
@@ -344,6 +365,8 @@ export class WmsWorkspace {
   readonly #releaseManifest: ModuleManifest;
   readonly #gs1Manifest: ModuleManifest;
   readonly #packagingManifest: ModuleManifest;
+  readonly #batchpickManifest: ModuleManifest;
+  readonly #ownerManifest: ModuleManifest;
   #cursor = -1;
 
   constructor(
@@ -376,6 +399,8 @@ export class WmsWorkspace {
     releaseManifest: ModuleManifest,
     gs1Manifest: ModuleManifest,
     packagingManifest: ModuleManifest,
+    batchpickManifest: ModuleManifest,
+    ownerManifest: ModuleManifest,
   ) {
     this.#facade = core.workspace(workspaceId);
     this.#db = db;
@@ -406,6 +431,8 @@ export class WmsWorkspace {
     this.#releaseManifest = releaseManifest;
     this.#gs1Manifest = gs1Manifest;
     this.#packagingManifest = packagingManifest;
+    this.#batchpickManifest = batchpickManifest;
+    this.#ownerManifest = ownerManifest;
     this.events = this.#facade.events;
     this.fields = this.#facade.fields;
     this.tools = this.#facade.tools;
@@ -423,6 +450,7 @@ export class WmsWorkspace {
     this.scraps = this.#projections.scraps;
     this.pickings = this.#projections.pickings;
     this.waves = this.#projections.waves;
+    this.batches = this.#projections.batches;
     this.warehouses = this.#projections.warehouses;
     this.zones = this.#projections.zones;
     this.serials = this.#projections.serials;
@@ -432,6 +460,7 @@ export class WmsWorkspace {
     this.carriers = this.#projections.carriers;
     this.gtins = this.#projections.gtins;
     this.packs = this.#projections.packs;
+    this.owners = this.#projections.owners;
     // 投影版本戳（层 1）：代码里的派生规则比库里记的新 → 整组重建十张表。
     // 放在 sync() 之前：replay() 自带清空 + 游标复位 + 全量重放，跑完游标已推到
     // 末尾，随后的 sync() 自然是空转——不会重放两遍。
@@ -469,6 +498,8 @@ export class WmsWorkspace {
     this.#installOptional(this.#releaseManifest);
     this.#installOptional(this.#gs1Manifest);
     this.#installOptional(this.#packagingManifest);
+    this.#installOptional(this.#batchpickManifest);
+    this.#installOptIn(this.#ownerManifest, '多货主默认停用：单货主仓库不用分开记账');
     this.#installOptIn(this.#rbacManifest, '用户与角色默认停用：单人本地作业不需要账号');
     this.#alignPickingGate();
     this.#alignPickedState();

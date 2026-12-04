@@ -19,6 +19,7 @@ import {
   resolveLocation,
 } from '../state/inventory-policy.js';
 import { assertLooseEnough } from '../state/lpn-policy.js';
+import { bucketOwnerId, ownerEventField, resolveWriteOwner } from '../state/owner-policy.js';
 import { bucketReservationNotice } from '../state/reservation.js';
 import { appendSerialPlans, planQuantitySerials, rejectSerialKeyWhenOff } from '../state/serial-policy.js';
 import { assertLocationsNotCounting } from '../state/stocktake-lock.js';
@@ -35,11 +36,12 @@ export function createInventoryTools(resolveWorkspace: WorkspaceResolver): ToolD
     batchNo?: string;
     batchExpiryDate?: string;
     serials?: string[];
+    ownerCode?: string;
   }> = {
     id: 'wms.inventory.adjust',
     label: '库存调整',
     description:
-      '对某 SKU 做库存增减：delta 为正数是入库、负数是出库（支持 3 位小数，如 -0.5 表示出半斤）。可选 locationCode 指定库位（缺省为默认库位 DEFAULT）；可选 batchNo 指定批次（缺省为虚拟批次 DEFAULT）——正数入库声明批次并可带 batchExpiryDate 效期（YYYY-MM-DD，同批次后继必须一致），负数出库只扣指定批次（不指定只扣 DEFAULT 批次，其他批次有货不救）。出库超出该库位该批次当前余量会被拒绝（库存不可为负）。可选关联单据号。',
+      '对某 SKU 做库存增减：delta 为正数是入库、负数是出库（支持 3 位小数，如 -0.5 表示出半斤）。可选 locationCode 指定库位（缺省为默认库位 DEFAULT）；可选 batchNo 指定批次（缺省为虚拟批次 DEFAULT）——正数入库声明批次并可带 batchExpiryDate 效期（YYYY-MM-DD，同批次后继必须一致），负数出库只扣指定批次（不指定只扣 DEFAULT 批次，其他批次有货不救）。出库超出该库位该批次当前余量会被拒绝（库存不可为负）。可选关联单据号。可选 ownerCode：多货主开着时，入库必须是在用的货主；出库不填则这个桶只有一个货主时用那一个。多货主关着不能传货主。',
     permission: 'write',
     parameters: {
       type: 'object',
@@ -56,6 +58,7 @@ export function createInventoryTools(resolveWorkspace: WorkspaceResolver): ToolD
           items: { type: 'string' },
           description: '序列号（module.serial。SKU 按序列号管理时必填，个数等于本次件数；一件一个号）',
         },
+        ownerCode: { type: 'string', description: '货主编码（module.owner 启用时，入库必填）' },
       },
       required: ['skuCode', 'delta'],
     },
@@ -72,10 +75,14 @@ export function createInventoryTools(resolveWorkspace: WorkspaceResolver): ToolD
         throw new Error('TOOL_REJECTED: 出库（负 delta）不支持批次效期——效期随入库声明');
       }
       const batch = resolveBatch(params.batchNo, params.batchExpiryDate);
+      const ownerId =
+        delta < 0
+          ? bucketOwnerId(ws, sku.id, loc.locationId, batch.batchNo, params.ownerCode)
+          : resolveWriteOwner(ws, params.ownerCode);
       // 批次效期一致性（M11）：新批次登记 / 老批次比对（建批 fail-fast）
       assertExpiryConsistent(ws, sku.id, sku.skuCode, batch.batchNo, batch.batchExpiryDate);
       if (delta < 0) {
-        const available = ws.inventory.quantityOf(sku.id, loc.locationId, batch.batchNo);
+        const available = ws.inventory.quantityOf(sku.id, loc.locationId, batch.batchNo, ownerId);
         if (available + delta < -QTY_EPS) {
           throw new InsufficientStockError(
             bucketLabel(sku.skuCode, loc.locationCode, batch.batchNo),
@@ -122,6 +129,7 @@ export function createInventoryTools(resolveWorkspace: WorkspaceResolver): ToolD
           batchExpiryDate: batch.batchExpiryDate,
           orderId,
           orderNo: params.orderNo,
+          ...ownerEventField(ownerId),
         });
         appendSerialPlans(ctx, serialPlans);
       };
@@ -129,13 +137,13 @@ export function createInventoryTools(resolveWorkspace: WorkspaceResolver): ToolD
       else writeAdjust();
       ws.sync();
       const warning =
-        delta < 0 ? bucketReservationNotice(ws, sku.id, loc.locationId, batch.batchNo) : undefined;
+        delta < 0 ? bucketReservationNotice(ws, sku.id, loc.locationId, batch.batchNo, ownerId) : undefined;
       return {
         skuId: sku.id,
         skuCode: sku.skuCode,
         locationCode: loc.locationCode,
         batchNo: batch.batchNo,
-        quantity: ws.inventory.quantityOf(sku.id, loc.locationId, batch.batchNo),
+        quantity: ws.inventory.quantityOf(sku.id, loc.locationId, batch.batchNo, ownerId),
         ...(warning ? { warning } : {}),
       };
     },
@@ -148,11 +156,12 @@ export function createInventoryTools(resolveWorkspace: WorkspaceResolver): ToolD
     quantity: number;
     batchNo?: string;
     serials?: string[];
+    ownerCode?: string;
   }> = {
     id: 'wms.inventory.move',
     label: '移库',
     description:
-      '把某 SKU 的库存从一个库位移到另一个库位（同批次数量转移，总量不变，数量支持 3 位小数）。fromLocationCode / toLocationCode 缺省均为默认库位 DEFAULT；可选 batchNo 指定批次（缺省为虚拟批次 DEFAULT）——移的是该批次的货，源与目标不能相同；源库位该批次余量不足会拒绝。移库产生一对 transfer 流水（-源 / +目标），可审计。',
+      '把某 SKU 的库存从一个库位移到另一个库位（同批次数量转移，总量不变，数量支持 3 位小数）。fromLocationCode / toLocationCode 缺省均为默认库位 DEFAULT；可选 batchNo 指定批次（缺省为虚拟批次 DEFAULT）——移的是该批次的货，源与目标不能相同；源库位该批次余量不足会拒绝。移库产生一对 transfer 流水（-源 / +目标），可审计。可选 ownerCode：多货主开着时，不填则这个源桶只有一个货主时用那一个，两腿记在同一货主。',
     permission: 'write',
     parameters: {
       type: 'object',
@@ -167,6 +176,7 @@ export function createInventoryTools(resolveWorkspace: WorkspaceResolver): ToolD
           items: { type: 'string' },
           description: '序列号（module.serial。SKU 按序列号管理时必填，个数等于移库件数）',
         },
+        ownerCode: { type: 'string', description: '货主编码（module.owner。源桶只有一个货主时可以不填）' },
       },
       required: ['skuCode', 'quantity'],
     },
@@ -184,7 +194,8 @@ export function createInventoryTools(resolveWorkspace: WorkspaceResolver): ToolD
       if (from.locationId === to.locationId) {
         throw new Error('TOOL_REJECTED: 源库位与目标库位相同');
       }
-      const available = ws.inventory.quantityOf(sku.id, from.locationId, batch.batchNo);
+      const ownerId = bucketOwnerId(ws, sku.id, from.locationId, batch.batchNo, params.ownerCode);
+      const available = ws.inventory.quantityOf(sku.id, from.locationId, batch.batchNo, ownerId);
       if (available + QTY_EPS < quantity) {
         throw new InsufficientStockError(
           bucketLabel(sku.skuCode, from.locationCode, batch.batchNo),
@@ -225,6 +236,7 @@ export function createInventoryTools(resolveWorkspace: WorkspaceResolver): ToolD
           locationId: from.locationId,
           locationCode: from.locationCode,
           batchNo: batch.batchNo,
+          ...ownerEventField(ownerId),
         });
         ctx.appendEvent(WMS_EVENT_TYPES.inventoryAdjusted, {
           skuId: sku.id,
@@ -234,29 +246,30 @@ export function createInventoryTools(resolveWorkspace: WorkspaceResolver): ToolD
           locationId: to.locationId,
           locationCode: to.locationCode,
           batchNo: batch.batchNo,
+          ...ownerEventField(ownerId),
         });
         appendSerialPlans(ctx, serialPlans);
       });
       ws.sync();
-      const warning = bucketReservationNotice(ws, sku.id, from.locationId, batch.batchNo);
+      const warning = bucketReservationNotice(ws, sku.id, from.locationId, batch.batchNo, ownerId);
       return {
         skuCode: sku.skuCode,
         from: from.locationCode,
         to: to.locationCode,
         batchNo: batch.batchNo,
         quantity,
-        fromBalance: ws.inventory.quantityOf(sku.id, from.locationId, batch.batchNo),
-        toBalance: ws.inventory.quantityOf(sku.id, to.locationId, batch.batchNo),
+        fromBalance: ws.inventory.quantityOf(sku.id, from.locationId, batch.batchNo, ownerId),
+        toBalance: ws.inventory.quantityOf(sku.id, to.locationId, batch.batchNo, ownerId),
         ...(warning ? { warning } : {}),
       };
     },
   };
 
-  const inventoryHold: ToolDefinition<{ skuCode: string; quantity: number; reason?: string }> = {
+  const inventoryHold: ToolDefinition<{ skuCode: string; quantity: number; reason?: string; ownerCode?: string }> = {
     id: 'wms.inventory.hold',
     label: '冻结库存',
     description:
-      '冻结某 SKU 的一部分数量（如 质检隔离 / 客订预留 / 促销占位，数量支持 3 位小数）。冻结不改物理库存、不产生流水——只是把数量标记为不可出库：单据出库（拣货/发货）会校验可用量 = 全库位合计余量 − 冻结合计，不足即拒。同 SKU 可多笔冻结；已冻结合计 + 本次不能超过账面余量。释放用 wms.inventory.release（按 holdId）。',
+      '冻结某 SKU 的一部分数量（如 质检隔离 / 客订预留 / 促销占位，数量支持 3 位小数）。冻结不改物理库存、不产生流水——只是把数量标记为不可出库：单据出库（拣货/发货）会校验可用量 = 全库位合计余量 − 冻结合计，不足即拒。同 SKU 可多笔冻结；已冻结合计 + 本次不能超过账面余量。多货主开着时按货主分开冻，一个货主的冻结不挡住另一个货主。释放用 wms.inventory.release（按 holdId）。',
     permission: 'write',
     parameters: {
       type: 'object',
@@ -264,6 +277,7 @@ export function createInventoryTools(resolveWorkspace: WorkspaceResolver): ToolD
         skuCode: { type: 'string', description: 'SKU 编码' },
         quantity: { type: 'number', minimum: 0.001, maximum: 1000000000, description: '冻结数量（正数，支持 3 位小数）' },
         reason: { type: 'string', description: '冻结原因（如 质检隔离 / 客订预留）' },
+        ownerCode: { type: 'string', description: '货主编码（module.owner 启用时必填）' },
       },
       required: ['skuCode', 'quantity'],
     },
@@ -273,8 +287,9 @@ export function createInventoryTools(resolveWorkspace: WorkspaceResolver): ToolD
       const sku = ws.skus.byCode(params.skuCode);
       if (!sku) throw new SkuNotFoundError(params.skuCode);
       const quantity = assertPositiveQty(params.quantity, 'quantity');
-      const total = ws.inventory.totalOf(sku.id);
-      const held = ws.inventory.heldOf(sku.id);
+      const ownerId = resolveWriteOwner(ws, params.ownerCode);
+      const total = ws.inventory.totalOf(sku.id, ownerId);
+      const held = ws.inventory.heldOf(sku.id, ownerId);
       if (held + quantity > total + QTY_EPS) {
         throw new HoldExceedsStockError(sku.skuCode, quantity, total, held);
       }
@@ -285,6 +300,7 @@ export function createInventoryTools(resolveWorkspace: WorkspaceResolver): ToolD
         skuCode: sku.skuCode,
         quantity,
         reason: params.reason ?? 'hold',
+        ...ownerEventField(ownerId),
       });
       ws.sync();
       return {
@@ -293,7 +309,7 @@ export function createInventoryTools(resolveWorkspace: WorkspaceResolver): ToolD
         quantity,
         total,
         held: held + quantity,
-        available: total - held - quantity - ws.inventory.reservedOfSku(sku.id),
+        available: total - held - quantity - ws.inventory.reservedOfSku(sku.id, [], ownerId),
       };
     },
   };

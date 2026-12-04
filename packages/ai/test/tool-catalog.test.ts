@@ -50,7 +50,12 @@ describe('tool-catalog', () => {
     const query = tool('wms.inventory.query', '查询库存余量。下钻 byLocation。');
     const order = tool('wms.order.create');
     const presented = presentCatalog([order, query], new Set());
-    expect(presented.map((t) => t.id)).toEqual(['wms.order.create', 'wms.inventory.query', 'tools.load']);
+    expect(presented.map((t) => t.id)).toEqual([
+      'wms.order.create',
+      'wms.inventory.query',
+      'tools.load',
+      'tasks.parallel',
+    ]);
     expect(presented[0].description).toBe('wms.order.create 的完整说明');
     expect(presented[0].parameters.properties?.name?.description).toBeUndefined();
     expect(presented[1].description).toContain('byLocation');
@@ -67,7 +72,8 @@ describe('tool-catalog', () => {
     expect(domain.length).toBeGreaterThan(TOOL_CATALOG_DEFER_AT);
 
     const hidden = presentCatalog(domain, new Set());
-    expect(hidden.map((t) => t.id)).toEqual(['tools.load']);
+    expect(hidden.map((t) => t.id)).toEqual(['tools.load', 'tasks.parallel']);
+    expect(presentCatalog(domain, new Set(), [], false).some((t) => t.id === 'tasks.parallel')).toBe(false);
     expect(hidden[0].description).toContain('必须先加载');
 
     const shown = presentCatalog(domain, new Set(['order']));

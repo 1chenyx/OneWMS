@@ -125,18 +125,15 @@ module-registry.ts :: uninstall()    Phase B.0 需在此补投影清理
 - **签名保持 `(ctx, c)`**，不要改成只收 `req`——② 的局域网多用户和 ③ 的租户身份都需要从请求里取
 - ⚠️ 账本不可变：已落盘的旧 actor 永远洗不掉，只能影响新事件。**改历史事件 = 破坏账本完整性 = 同步指纹全变，绝对禁止**
 
-### A.3 API 契约文档化（**暂缓**）
+### A.3 路径合同（双跑已取消）
 
-> 决策：本项暂缓，等 §8 战略决策落定 + ③ 立项后再做。
-> 原因：「契约测试双跑」要求同一套用例跑本地 server 与 mock 平台 server，
-> 但 ③ 目前连代码库都不存在，mock 平台 server 无从构造，**该验收项当前不可执行**。
+> 原先暂缓，是因为「契约测试双跑」要同一套用例打本地 server 和 mock 平台，而 mock 平台没有第二份仓储真相。这项验收已取消，不再等立项。
 
-原范围（保留备查）：
-- 为 `packages/server/src/routes/*` 产出 OpenAPI（或等价 schema）
-- **契约测试双跑**：同一套用例跑本地 server 与 mock 平台 server，任一失败即契约漂移
-- 明确哪些端点进契约（③ 必须实现）、哪些是 ①② 专属
+现行交付是两条 `{ method, path }` 清单：本仓库 `docs/openapi/domain.paths.json`，平台 `OneWMSService/docs/openapi/platform.paths.json`。测试比对重新生成的结果。不引入 zod-openapi。平台调用的就是 vendored 路由，一个工作区文件一个上下文。不要做 ctx 池化，也不要做第二套 mock 平台。
 
-⚠️ **条件反转提醒**：若 ③ 决定直接复用 `packages/server/src/routes`，则必须补做 **ctx 池化改造**（61 个端点从 `routes(ctx)` 闭包捕获改成 `routes({ resolveCtx })` 每请求解析）。当前判定为「③ 另写」，故不做。**这个前提一旦被推翻，A 阶段范围立即扩大。**
+原范围（保留备查，未做）：
+- 为 `packages/server/src/routes/*` 产出带请求体的 OpenAPI schema
+- **契约测试双跑**：同一套用例跑本地 server 与 mock 平台 server
 
 ### A.4 卸载后工具不可见（**改：授权层过滤，不动总线**）
 
@@ -327,7 +324,7 @@ dyn_index(
 - **验收（已达成）**：新增 `server/test/tool-confirm.test.ts` 15 例——read 直通 / write 只发令牌且库里一条没多 / confirm 才落地 / 过期 409 / 串工具 409 / 跨工作区 409 / 伪造与缺失令牌 / 工具不存在 404（invoke 与 confirm 同口径）/ read 调 confirm 被拒 / 自带幂等键被拒 / 请求体与 params 不合法 400（空 body 合法）/ 同令牌双确认幂等回放且只有一条 / 两张令牌写同记录仍真冲突（闸门不掩盖业务错误）/ 参数冻结 / 失败可重试。
 - 基线：typecheck 全绿（core/wms/memory/ai/server）；`packages/server` 186 → **201**（+15）全过，core/wms/app 本轮未改动。
 
-### B.6 SDUI（界面）✅ 已完成（`settings.schema` 渲染器拆下一轮）
+### B.6 SDUI（界面）✅ 已完成（含 `settings.schema` 表单）
 
 前端是 Vite 打包的静态 `dist`，**运行时无法加载新的 React 组件**。方案是服务端驱动 UI：
 
@@ -335,7 +332,7 @@ dyn_index(
 2. `app-nav.tsx :: Page` 从字面量联合改为 `BuiltinPage | (string & {})`——**保留内置调用点的编译期检查与补全**
 3. 新增运行时页面注册表
 4. 通用实体列表页组件——推广 `SkusPage.tsx` 的动态列闭环（列定义来自 manifest）
-5. `settings.schema` 表单渲染器——复用 `SkuFormModal.tsx :: fieldControl` 模式（⚠️ **本轮未做，拆到单独一轮**：它与页面清单不同源，是「模块设置项」而不是「实体页面」，硬塞进本轮会让通用列表页背上第二套表单语义）
+5. `settings.schema` 表单渲染器——在 `ModulesPage` 卡片上，复用 `SkuFormModal.tsx :: fieldControl` 的思路。string / enum / number / integer / boolean 可编辑；array 与 object 只展示，文案「这种设置要用专用页面，这里不能改。」`minimum` / `maximum` / enum / integer 只约束这张表单。保存走 `profile.propose`，不直写。没有 schema 不显示按钮。服务端不按 schema 拒绝同一份越界补丁。
 6. `nav.ts :: categoryOfPage` 的兜底逻辑**原样保留**，保证未知页面不崩
 
 **不做**：Web Component（AntD 的 portal/弹窗会逃出 shadow DOM）、动态 `import()` ESM（React 实例共享 + 版本对齐极脆弱）、iframe（除非将来出现声明式覆盖不了的需求，届时再在 `static.ts` 加插件资源挂载点）。
@@ -431,7 +428,7 @@ core 定义：EventStore / ProjectionStore / RegistryStore 接口
 Phase A · 契约固化
   [x] A.2 actor 单点收敛（本地工作区已实现，待提交；剩余调用点待核查）
   [ ] A.1 API base URL 可配置（含 CORS + Tauri origin + SSE 跨源验证）
-  [~] A.3 OpenAPI + 契约测试双跑 —— **暂缓**，等 §8 决策 + ③ 立项
+  [x] A.3 路径合同（`docs/openapi/domain.paths.json` 与平台 `platform.paths.json`）。契约测试双跑已取消。不做 ctx 池化。
   [x] A.4 卸载后工具不可见 —— 授权层过滤，不动 ToolBus。助手清单、装配和 GET /api/agents 的工具目录只留已安装且启用的模块；dyn.* 残留与停用模块的工具不进模型。总线仍不 unregister。
   ── 验收：前端指向远程后端可正常工作（含 SSE）；模块卸载后 AI 取不到其工具，且重装成功 ──
 
@@ -442,8 +439,8 @@ Phase B · 声明式模块（主线）
   [x] B.3 通用 record 端点（白名单严格来自 manifest，未声明一律 404）—— 已完成（`/api/dyn/:module/:type[/:id]`；白名单取自 `ModulesView.dynRecords()` 与存储层同源；分页/排序/过滤只作用 queryable 列；404/409/422/400 四档分明）
   [x] B.4 通用 record 工具注册，description 从 manifest 动态拼装 —— 已完成（`core/src/dyn/dyn-tools.ts`；两处注册时机：facade 构造全量同步 + install 成功后回调；description/parameters 全部按 manifest 生成；同 id 覆盖注册，⚠️ 从不 unregister（§A.4））
   [x] B.5 写操作二次确认（沿用现有 `permission === 'write'`，不扩枚举）—— 已完成（`server/src/tool-confirm.ts` + `server/src/routes/tools.ts`；`POST /api/tools/:id/invoke` read 直通 200、write 只发令牌 202，`POST /api/tools/:id/confirm` 才执行；令牌 TTL 5 分钟、绑定 (workspaceId, toolId)、冻结 params/actor，且自身充当幂等键复用既有 `tool_idempotency` 防双写；既有 `/api/dyn`、`/api/wms` 与 AI 通道刻意不加闸）
-  [x] B.6 SDUI：新增 ModuleManifest.ui + Page 改 string + 运行时注册表 + 通用列表页 + settings.schema 渲染器 —— 主体已完成（`settings.schema` 渲染器**拆到单独一轮**，本轮未做）。core 加 `ManifestUi`/`ManifestUiPage` 与 `validateUi`+`isUiPageId`；server 加 `GET /api/ui/pages`（内联列定义与读写工具 id，只发已安装且 enabled 的模块，解析不到整页跳过）；app 拆 `BuiltinPage | (string & {})`、`PAGE_COMPONENTS` 查不到落 `DynamicPage`、新增 `RecordListPage` 通用列表页（列/表单/过滤全来自描述，写操作走 B.5 的 invoke→确认框→confirm），`ModuleRail` 按 `category` 白名单插动态页面（认不出归「档案」，图标走白名单）
-  [ ] B.7 纯 JSON 示例模块 + CI 全链路守卫
+  [x] B.6 SDUI：新增 ModuleManifest.ui + Page 改 string + 运行时注册表 + 通用列表页 + settings.schema 渲染器 —— 主体已完成（`settings.schema` 渲染器在模块卡片上：string / enum / number / integer / boolean 可编辑，array 与 object 只展示；minimum / maximum / enum 只约束这张表单，服务端不按 schema 拒绝）。core 加 `ManifestUi`/`ManifestUiPage` 与 `validateUi`+`isUiPageId`；server 加 `GET /api/ui/pages`（内联列定义与读写工具 id，只发已安装且 enabled 的模块，解析不到整页跳过）；app 拆 `BuiltinPage | (string & {})`、`PAGE_COMPONENTS` 查不到落 `DynamicPage`、新增 `RecordListPage` 通用列表页（列/表单/过滤全来自描述，写操作走 B.5 的 invoke→确认框→confirm），`ModuleRail` 按 `category` 白名单插动态页面（认不出归「档案」，图标走白名单）
+  [x] B.7 纯 JSON 示例模块 + CI 全链路守卫 —— fixture `example.asset`（实体 `dyn.example.asset.asset`，页面 `ui.example.asset.assets`），不进种子。测试在 `packages/server/test/example-module.test.ts`，CI 仍是现有 `npm test`
   ── 验收：一份 JSON 即可新增业务对象，端到端可用，AI 立刻可用，零第三方代码 ──
 
 B.8 · 受限条件 DSL

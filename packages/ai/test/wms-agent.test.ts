@@ -202,6 +202,7 @@ describe('createAgentFromDef：端到端（快通道全链路）', () => {
         (t) =>
           t.id === 'ui.ask' ||
           t.id === 'tools.load' ||
+          t.id === 'tasks.parallel' ||
           ws.tools.list().find((x) => x.id === t.id)?.permission === 'read',
       ),
     ).toBe(true);
@@ -372,7 +373,12 @@ describe('createAgentFromDef：授权过滤与委托口子（M16）', () => {
     expect(agent.tools.map((t) => t.id)).toEqual(['wms.sku.create', 'wms.inventory.query']);
     expect(agent.actor).toBe('ai:spot');
     await agent.run('查一下');
-    expect(requests[0].tools.map((t) => t.id)).toEqual(['wms.sku.create', 'wms.inventory.query', 'tools.load']);
+    expect(requests[0].tools.map((t) => t.id)).toEqual([
+      'wms.sku.create',
+      'wms.inventory.query',
+      'tools.load',
+      'tasks.parallel',
+    ]);
   });
 
   it('会话工具只进 stream：run 看不到，调用走注入的 invoke', async () => {

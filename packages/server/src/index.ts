@@ -35,6 +35,7 @@ import { resolveConnectionPath } from './connection/connection-store.js';
 import { proxyPlatform } from './connection/proxy.js';
 import { migrationRoutes } from './routes/migration.js';
 import { backupRoutes, backupSnapshot } from './routes/backups.js';
+import { templateRoutes } from './routes/templates.js';
 import { runSyncRound } from './sync/sync-client.js';
 import { envPeers, mergePeerUrls, resolvePeersPath } from './sync/peer-store.js';
 import { resolveChatThreadsPath } from './chat-threads.js';
@@ -106,6 +107,7 @@ export function createApp(ctx: AppContext): Hono {
   app.route('/api/tools', toolRoutes(ctx)); // 通用工具调用 + 写操作二次确认（B.5）
   app.route('/api/ui', uiRoutes(ctx)); // SDUI 页面清单（B.6）：同样先于 /api 兜底挂
   app.route('/api/integrations', integrationRoutes(ctx)); // 外部系统 webhook，先于 /api 挂
+  app.route('/api/templates', templateRoutes()); // 局域网官方模板。平台模式已被上面的代理接走
   app.route('/api', wmsRoutes(ctx));
   mountStatic(app);
   return app;

@@ -151,8 +151,16 @@ describe('发号', () => {
     await expect(ws.tools.invoke('wms.numbering.preview', { place: 'sku', pattern: 'bad' })).rejects.toThrow(/必须有且只有一个/);
 
     const listed = describeNumbering(ws);
-    expect(listed.places).toHaveLength(18);
+    expect(listed.places).toHaveLength(20);
     expect(listed.places.find((row) => row.place === 'wave')?.label).toBe('波次');
+    expect(listed.places.find((row) => row.place === 'batch')).toMatchObject({
+      label: '分播',
+      pattern: 'SD-{yyyyMMdd}-{seq:3}',
+    });
+    expect(listed.places.find((row) => row.place === 'owner')).toMatchObject({
+      label: '货主',
+      pattern: 'OW-{seq:3}',
+    });
     expect(listed.places.find((row) => row.place === 'product')).toMatchObject({
       label: '多规格商品',
       pattern: 'PRD-{seq:4}',

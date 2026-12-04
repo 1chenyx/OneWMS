@@ -22,7 +22,7 @@ import { readWmsSettings } from '../config/wms-settings.js';
 import { allocateCode } from '../numbering/allocate.js';
 import { allocateFromBuckets } from '../state/allocation.js';
 import { assertSubstitution, mergeBuckets, type PickBucket } from '../state/execution-policy.js';
-import { assertOutboundBuckets } from '../state/outbound-guards.js';
+import { assertOutboundBuckets, type OutboundBucketLine } from '../state/outbound-guards.js';
 import { lpnEnabled } from '../state/lpn-policy.js';
 import {
   assertPalletSerials,
@@ -37,6 +37,7 @@ import {
 } from '../state/pallet-pick.js';
 import { assertZoneUse, orderZoneUse } from '../state/zone-use.js';
 import { appendSerialPlans, planPickingSerials } from '../state/serial-policy.js';
+import { orderOwnerId, ownerEventField } from '../state/owner-policy.js';
 import { assertLocationsNotCounting } from '../state/stocktake-lock.js';
 import { desiredReservationClaims, planReservationReleases, planReservationSync } from '../state/reservation.js';
 import {
@@ -277,6 +278,7 @@ export function createPickingTools(resolveWorkspace: WorkspaceResolver): ToolDef
             skuId: orderLine.skuId,
             locationId: claim.locationId,
             batchNo: claim.batchNo,
+            ownerId: orderOwnerId(order),
             quantity: claim.quantity,
             lpnCovered: coveredQty(takes, claim.locationId, claim.batchNo),
           })),
@@ -374,7 +376,7 @@ export function createPickingTools(resolveWorkspace: WorkspaceResolver): ToolDef
       const workflow = snapshot.workflows[WORKFLOW_BY_DIRECTION.out];
       if (!workflow) throw new WorkflowNotFoundError('out');
       const ordersById = new Map<string, NonNullable<ReturnType<typeof ws.orders.byId>>>();
-      const outbound: { skuId: string; locationId: string; batchNo: string; quantity: number; lpnCovered?: number }[] = [];
+      const outbound: OutboundBucketLine[] = [];
       const bucketsByLine = new Map<string, { locationId: string; batchNo: string; quantity: number }[]>();
       for (const line of lines) {
         let order = ordersById.get(line.orderId);
@@ -394,6 +396,7 @@ export function createPickingTools(resolveWorkspace: WorkspaceResolver): ToolDef
             locationId: bucket.locationId,
             batchNo: bucket.batchNo,
             quantity: bucket.quantity,
+            ownerId: orderOwnerId(order),
             lpnCovered: coveredQty(live, bucket.locationId, bucket.batchNo),
           });
         }
@@ -480,6 +483,7 @@ export function createPickingTools(resolveWorkspace: WorkspaceResolver): ToolDef
                 batchNo: bucket.batchNo,
                 orderId,
                 orderNo: line.orderNo,
+                ...ownerEventField(orderOwnerId(order)),
               });
               adjustedLines.push({
                 orderNo: line.orderNo,
@@ -599,7 +603,7 @@ export function buildPickingLines(
       let suggestedBatchNo = line.batchNo;
       if (line.batchNo === DEFAULT_BATCH_NO && settings.defaultAllocation !== 'strict') {
         const { parts } = allocateFromBuckets(
-          ws.inventory.batchesOf(line.skuId, line.locationId),
+          ws.inventory.batchesOf(line.skuId, line.locationId, orderOwnerId(order)),
           line.quantity,
           settings.defaultAllocation,
           settings.blockExpiredOutbound,

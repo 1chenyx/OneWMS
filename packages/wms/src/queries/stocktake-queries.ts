@@ -48,7 +48,7 @@ export function listStocktakeLineStates(
     .lines(stocktakeId)
     .map((line) => {
       const sku = ws.skus.byId(line.skuId);
-      const bookQty = ws.inventory.quantityOf(line.skuId, line.locationId, line.batchNo);
+      const bookQty = ws.inventory.quantityOf(line.skuId, line.locationId, line.batchNo, line.ownerId ?? '');
       return {
         line,
         skuCode: sku?.skuCode ?? line.skuId,

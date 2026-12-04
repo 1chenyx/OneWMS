@@ -1,3 +1,4 @@
+import { projectForModel } from './model-view.js';
 import { LOADED_GROUP_KEEP, TOOLS_LOAD_ID, toolGroup } from './tool-catalog.js';
 import type { AgentMessage, ToolCallRequest, ToolCallResult } from './types.js';
 
@@ -10,7 +11,7 @@ import type { AgentMessage, ToolCallRequest, ToolCallResult } from './types.js';
  *  - 上一句助手回复（接「改刚才那单」，超长留结尾）
  *  - 更早的对话：放进用户选的窗口（64K 到 2M）。装得下就留原话，超出后从最旧的一轮压成短行，再装不下就丢掉
  *  - 这一轮已经做成的事，每件一行（单号、数量）。还没用过的 tools.load 说明只出现一次
- *  - 还没处理的最新一批结果
+ *  - 还没处理的最新一批结果（列表只留模型还要用的字段，全文仍在会话里）
  * 没有这些补充时，原样送出用户消息。不改入参。
  */
 
@@ -300,12 +301,7 @@ function questionOf(call: ToolCallRequest | undefined): string | undefined {
 function cappedPayload(result: ToolCallResult): unknown {
   const json = payloadJson(result.payload);
   if (json === undefined) return { truncated: true, note: '结果无法序列化，已省略。需要时重新查询。' };
-  if (json.length <= TOOL_RESULT_CHAR_BUDGET) return result.payload;
-  return {
-    truncated: true,
-    note: '结果过长，已截断。需要其余部分时用同一工具带 limit 和 offset 再查。',
-    preview: json.slice(0, TOOL_RESULT_CHAR_BUDGET),
-  };
+  return projectForModel(result.payload, TOOL_RESULT_CHAR_BUDGET);
 }
 
 function groupOf(payload: unknown): string {
@@ -318,6 +314,11 @@ function oneLine(result: ToolCallResult): string {
   const status = result.ok ? '成功' : '失败';
   const detail = clip(conclusion(result.payload), CONCLUSION_MAX);
   return detail ? `${result.toolId} ${status}。${detail}` : `${result.toolId} ${status}`;
+}
+
+/** 一条工具结果收成一行。并行小任务的结论用它，不把子任务的原文再贴一遍 */
+export function toolResultLine(result: ToolCallResult): string {
+  return oneLine(result);
 }
 
 function conclusion(payload: unknown): string {
@@ -333,6 +334,7 @@ function conclusion(payload: unknown): string {
     const n = Array.isArray(record.toolIds) ? record.toolIds.length : 0;
     return n > 0 ? `group=${record.group}，${n} 个工具` : `group=${record.group}`;
   }
+  if (Array.isArray(record.tasks)) return `${record.tasks.length} 件小任务`;
   if (typeof record.total === 'number' && Array.isArray(record.rows)) {
     return `共 ${record.total} 条，本页 ${record.rows.length} 条`;
   }

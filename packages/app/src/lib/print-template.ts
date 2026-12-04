@@ -934,6 +934,19 @@ function nextSpot(template: PrintTemplate): { x: number; y: number; w: number } 
   return { x: box.x, y: Math.min(bottom + 2, Math.max(box.y, template.paper.heightMm - 10)), w: box.w };
 }
 
+/** 没给落点就接在现有内容下面。给了落点就用那个毫米坐标，宽度仍按内容区算。 */
+function spotOf(template: PrintTemplate, at?: { x: number; y: number }): { x: number; y: number; w: number } {
+  const spot = nextSpot(template);
+  if (!at) return spot;
+  return { x: num(at.x, spot.x, -20, 500), y: num(at.y, spot.y, -20, 500), w: spot.w };
+}
+
+/** 从落点往右，别超出右边距。 */
+function fitWidth(template: PrintTemplate, x: number, want: number): number {
+  const room = template.paper.widthMm - template.paper.marginMm - x;
+  return num(Math.min(want, Math.max(room, 4)), want, 4, 500);
+}
+
 function withItems(template: PrintTemplate, items: DesignItem[]): PrintTemplate {
   return { ...template, items };
 }
@@ -950,14 +963,15 @@ export function nextUnusedDocField(kind: PrintKind, template: PrintTemplate): st
   return fieldsOf(kind).doc.find((field) => !used.has(field.id))?.id ?? null;
 }
 
-export function addDocField(template: PrintTemplate, fieldId: string): PrintTemplate {
+export function addDocField(template: PrintTemplate, fieldId: string, at?: { x: number; y: number }): PrintTemplate {
   const field = fieldById(template.kind, fieldId);
   if (!field || field.scope !== 'doc') return template;
-  const spot = nextSpot(template);
+  const spot = spotOf(template, at);
   const narrow = isLabelKind(template.kind);
+  const want = narrow ? spot.w : Math.min(spot.w, 90);
   return withItems(template, [
     ...template.items,
-    textAt(newItemId(), spot.x, spot.y, narrow ? spot.w : Math.min(spot.w, 90), narrow ? 6 : 7, `${field.label}：{${field.id}}`, {
+    textAt(newItemId(), spot.x, spot.y, fitWidth(template, spot.x, want), narrow ? 6 : 7, `${field.label}：{${field.id}}`, {
       fontSize: narrow ? 9 : 12,
       align: narrow ? 'center' : 'left',
       hideEmpty: field.hideEmpty ?? true,
@@ -965,25 +979,25 @@ export function addDocField(template: PrintTemplate, fieldId: string): PrintTemp
   ]);
 }
 
-export function addStaticText(template: PrintTemplate, text = '固定文字'): PrintTemplate {
-  const spot = nextSpot(template);
+export function addStaticText(template: PrintTemplate, text = '固定文字', at?: { x: number; y: number }): PrintTemplate {
+  const spot = spotOf(template, at);
   return withItems(template, [
     ...template.items,
-    textAt(newItemId(), spot.x, spot.y, Math.min(spot.w, 80), 7, text, { hideEmpty: false }),
+    textAt(newItemId(), spot.x, spot.y, fitWidth(template, spot.x, Math.min(spot.w, 80)), 7, text, { hideEmpty: false }),
   ]);
 }
 
-export function addBarcode(template: PrintTemplate, symbology: 'code128' | 'qr'): PrintTemplate {
-  const spot = nextSpot(template);
+export function addBarcode(template: PrintTemplate, symbology: 'code128' | 'qr', at?: { x: number; y: number }): PrintTemplate {
+  const spot = spotOf(template, at);
   const field = preferredBarcodeField(template.kind);
   const h = symbology === 'qr' ? 22 : 16;
-  const w = symbology === 'qr' ? 22 : Math.min(spot.w, 50);
+  const want = symbology === 'qr' ? 22 : Math.min(spot.w, 50);
   const item: BarcodeItem = {
     id: newItemId(),
     type: 'barcode',
     x: spot.x,
     y: spot.y,
-    w,
+    w: fitWidth(template, spot.x, want),
     h,
     field,
     symbology,
@@ -992,15 +1006,15 @@ export function addBarcode(template: PrintTemplate, symbology: 'code128' | 'qr')
   return withItems(template, [...template.items, item]);
 }
 
-export function addTable(template: PrintTemplate): PrintTemplate {
-  const spot = nextSpot(template);
+export function addTable(template: PrintTemplate, at?: { x: number; y: number }): PrintTemplate {
+  const spot = spotOf(template, at);
   const existing = defaultTemplate(template.kind).items.find((item) => item.type === 'table');
   const columns = existing && existing.type === 'table'
     ? structuredClone(existing.columns)
     : fieldsOf(template.kind).line.map((field) => col(field.id, field.label, field.align ?? 'left', field.hideEmpty ?? false));
   return withItems(template, [
     ...template.items,
-    tableAt(newItemId(), spot.x, spot.y, spot.w, 40, columns, {
+    tableAt(newItemId(), spot.x, spot.y, fitWidth(template, spot.x, spot.w), 40, columns, {
       sortField: existing && existing.type === 'table' ? existing.sortField : '',
       totalField: existing && existing.type === 'table' ? existing.totalField : '',
       totalLabel: existing && existing.type === 'table' ? existing.totalLabel : '',
@@ -1008,9 +1022,9 @@ export function addTable(template: PrintTemplate): PrintTemplate {
   ]);
 }
 
-export function addLine(template: PrintTemplate): PrintTemplate {
-  const spot = nextSpot(template);
-  const item: LineItem = { id: newItemId(), type: 'line', x: spot.x, y: spot.y, w: spot.w, h: 4 };
+export function addLine(template: PrintTemplate, at?: { x: number; y: number }): PrintTemplate {
+  const spot = spotOf(template, at);
+  const item: LineItem = { id: newItemId(), type: 'line', x: spot.x, y: spot.y, w: fitWidth(template, spot.x, spot.w), h: 4 };
   return withItems(template, [...template.items, item]);
 }
 
@@ -1026,6 +1040,45 @@ export function removeItem(template: PrintTemplate, id: string): PrintTemplate {
     template,
     template.items.filter((item) => item.id !== id),
   );
+}
+
+/** 复制一块，往右下错开 4 mm。后画的盖在上面。 */
+export function duplicateItem(template: PrintTemplate, id: string): PrintTemplate {
+  const item = template.items.find((entry) => entry.id === id);
+  if (!item) return template;
+  const copy = structuredClone(item);
+  copy.id = newItemId();
+  copy.x = num(item.x + 4, item.x, -20, 500);
+  copy.y = num(item.y + 4, item.y, -20, 500);
+  return withItems(template, [...template.items, copy]);
+}
+
+/** 靠内容区的边，或把宽度铺满左右边距之间。动的是存着的坐标。 */
+export function alignItem(
+  template: PrintTemplate,
+  id: string,
+  edge: 'left' | 'center' | 'right' | 'top' | 'fill',
+): PrintTemplate {
+  const item = template.items.find((entry) => entry.id === id);
+  if (!item) return template;
+  const box = contentBox(template);
+  let { x, y, w } = item;
+  if (edge === 'left' || edge === 'fill') x = box.x;
+  if (edge === 'right') x = box.x + box.w - w;
+  if (edge === 'center') x = box.x + (box.w - w) / 2;
+  if (edge === 'top') y = box.y;
+  if (edge === 'fill') w = box.w;
+  return placeGeometry(template, id, { x, y, w, h: item.h });
+}
+
+/** 画的时候后写的盖住先写的。已经在最上面就不动。 */
+export function bringToFront(template: PrintTemplate, id: string): PrintTemplate {
+  const index = template.items.findIndex((entry) => entry.id === id);
+  if (index < 0 || index === template.items.length - 1) return template;
+  const items = template.items.slice();
+  const [item] = items.splice(index, 1);
+  items.push(item!);
+  return withItems(template, items);
 }
 
 export function placeGeometry(

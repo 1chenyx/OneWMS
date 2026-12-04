@@ -5,6 +5,7 @@ import type { OplogStore } from '../oplog/oplog-store.js';
 import type { FieldRegistry, RegisteredField } from '../registry/field-registry.js';
 import { dedupeConfigState } from './heal.js';
 import { applyPatch, parsePointer } from './patch.js';
+import type { ModuleManifest } from '../modules/manifest-types.js';
 import { buildImpactReport, type ImpactReport } from './impact.js';
 import { ProposalStore, type Proposal, type ProposalSummary } from './proposal-store.js';
 import { emptyConfigState, type ConfigState, type ModuleConfig, type PatchOp, type ProfileSnapshot, type WorkflowDef } from './profile-types.js';
@@ -36,6 +37,7 @@ export class ProfileService {
   /** 每工作区追账游标（已应用的 lamport 高水位；-1 = 从头） */
   readonly #proposals: ProposalStore;
   #cursors = new Map<string, number>();
+  #manifestOf: (id: string) => ModuleManifest | undefined = () => undefined;
 
   constructor(
     private readonly db: SqliteDatabase,
@@ -44,6 +46,11 @@ export class ProfileService {
     proposals?: ProposalStore,
   ) {
     this.#proposals = proposals ?? new ProposalStore();
+  }
+
+  /** 模块目录晚于本服务构造。提议时用它把开关和设置写成具体效果。 */
+  useModuleCatalog(lookup: (id: string) => ModuleManifest | undefined): void {
+    this.#manifestOf = lookup;
   }
 
   // ── 追账（投影是缓存，事件是真相）─────────────────────
@@ -136,7 +143,7 @@ export class ProfileService {
         `配置 patch 校验未通过（${errors.length} 项）：\n` + errors.map((e) => `- ${e.message}`).join('\n'),
       );
     }
-    const report = buildImpactReport(snapshot, candidate, warnings);
+    const report = buildImpactReport(snapshot, candidate, warnings, (id) => this.#manifestOf(id));
     const proposal = this.#proposals.create({
       workspaceId,
       proposedBy,

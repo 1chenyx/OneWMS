@@ -121,15 +121,17 @@ Postgres 立项时（Phase P，做在本仓库）：本仓库留 `SqliteEventSto
 
 SaaS 的「用户」和「角色」是平台目录里的成员关系，不是仓库配置。
 
-内核里的 `ConfigState.roles` 类型是 `Record<string, never>`，`packages/core/src/profile/validate.ts` 对任何非空 `roles`、任何打到 `/roles` 的补丁返回 `ROLES_FROZEN`。助手上的 `allowedRoles`（`packages/ai/src/agent-defs.ts :: AgentDefinition`）只透传，服务端不消费。字段按角色可见、流程条件里的 `permission:`，都还没做。
+内核里的 `ConfigState.roles` 类型是 `Record<string, never>`，`packages/core/src/profile/validate.ts` 对任何非空 `roles`、任何打到 `/roles` 的补丁返回 `ROLES_FROZEN`。不解冻。四档角色仍只在平台目录里。流程条件里的 `permission:` 不做。
 
-所以第一版：
+`allowedRoles` 只在这四档里做额外拒绝，不能放宽 HTTP 闸门，也不读账本里的角色 JSON。名单非空时只能是 `viewer`、`clerk`、`admin`、`owner`。`GET /api/agents` 仍是一条：`admin` / `owner` 看到全部助手；`viewer` / `clerk` 去掉名单里没有自己的助手，点名是 `404 AGENT_NOT_FOUND`。`POST /api/agents/propose` 仍是整表替换，不把调用者看不见的助手填回去。`ONE_TRUST_ACTOR_HEADER` 未开启时（本机）忽略名单。
 
-- 不解冻 `profile.roles`，不往账本里写角色事件。
-- 不把角色做成客户可配的 JSON。四档固定角色，网关在调用工具总线之前拒绝。
-- 助手定义继续由管理员在配置里改工具清单。角色决定这个人能不能用写工具、能不能确认配置；不靠 `allowedRoles`。
+扩展字段的 `visibleTo` 是读模型，不是授权。列在 `field_registry.visible_to`，事件是 `registry.field.audience_changed`，不进 `config.change`，不改已落盘事件。`SCHEMA_VERSION` 为 7。缺省不改响应。只有 `ONE_TRUST_ACTOR_HEADER=1` 且本次是人类四档角色时才按名单隐藏；`owner` 始终可见。对接轮询和 webhook 不隐藏。人提交的整体替换里，看不见的键保留旧值。不隐藏 `costPrice`、`salePrice`、`barcode`。`visible: false` 仍只影响界面。
 
-以后若要「某个扩展字段只给某角色看」，那是本仓库解冻 `roles` / 新增 `visibleV2` 的事，单独立项。平台第一版不要提前做。
+所以：
+
+- 不解冻 `profile.roles`，不往账本里写角色事件，不让客户自定义角色。
+- 四档固定角色，网关在调用工具总线之前拒绝。`allowedRoles` 和 `visibleTo` 都不能把这个拒绝放宽。
+- 助手定义继续由管理员在配置里改工具清单。
 
 ### 6.1 三个对象
 
@@ -207,7 +209,7 @@ SaaS 的「用户」和「角色」是平台目录里的成员关系，不是仓
 
 login 在用户有多个工作区且还没选定当前工作区时，`workspace` 为 null，`memberships` 仍给全。
 
-第一版没有邮箱验证，也没有「忘记密码」邮件。管理员可以给本工作区里非所有者的成员直接设新密码（下一节）。这是已知取舍：管理员填了一个已经注册过的邮箱，就会把那个账号加进仓库。不要再做一个「试邮箱是否存在」的公开接口。
+邮箱验证和忘记密码做在平台目录库。注册仍是 `403 REGISTRATION_CLOSED`。登录不看 `email_verified_at`。不做验证码登录。`POST /api/auth/forgot`、`POST /api/auth/reset`、`POST /api/auth/verify/confirm` 公开；`POST /api/auth/verify/request` 要会话。查找令牌必须 `token_hash` 与 `purpose` 同时匹配。对不上、过期或已使用都是 `400 TOKEN_INVALID`。未知邮箱的 forgot 也是 `202`，正文为空，不返回令牌。SMTP 未配置是 `501 MAIL_NOT_CONFIGURED`；已配置 SMTP 但没有 `ONE_PUBLIC_ORIGIN` 是 `501 PUBLIC_ORIGIN_UNSET`，不从 Host 猜测。重置链接是 `{ONE_PUBLIC_ORIGIN}/reset#token`。同一用户、同一用途、一小时内已有 3 张未使用令牌时仍返回成功，不新写一行。重置成功后删除该用户的全部会话。管理员仍可给本工作区里非所有者的成员直接设新密码（下一节）。管理员填了一个已经注册过的邮箱，就会把那个账号加进工作区。forgot 对未知邮箱也返回 `202`，不要再做一个会暴露邮箱是否存在的公开接口。这次不改已部署的 `/opt/onewms-platform/.env`。
 
 ### 6.5 当前工作区
 
@@ -243,7 +245,7 @@ login 在用户有多个工作区且还没选定当前工作区时，`workspace`
 
 ## 7. 业务 HTTP 契约
 
-OpenAPI 还没有（`docs/EXTENSIBILITY.md` A.3 暂缓）。契约就是本仓库这些路由文件的行为。平台按它们重新实现，并在外面套上 §6 的会话和角色。路径与状态码保持一致，前端按这些码分支。
+路径合同是两份 `{ method, path }` 清单，不是 OpenAPI 请求体 schema，也不是同一套用例打本机和 mock 平台。域清单在本仓库 `docs/openapi/domain.paths.json`，平台清单在 OneWMSService 的 `docs/openapi/platform.paths.json`。`/api/sync` 与 `/api/backups` 仍留在域应用里；平台 `classify` 为 `unknown`，HTTP `404`。平台不重写仓储规则，只在外面套上 §6 的会话和角色。路径与状态码保持一致，前端按这些码分支。
 
 挂载点在 `packages/server/src/index.ts`：
 
@@ -262,7 +264,7 @@ OpenAPI 还没有（`docs/EXTENSIBILITY.md` A.3 暂缓）。契约就是本仓�
 | `/api/integrations` | `routes/integrations.ts` | `/check` 与 `/secrets` 是 C。`POST /:connectorId/:routeId` 是公开 webhook，不套登录。对接调度按租户跑，并受配额限制。actor 见 §5 |
 | `/api/migration` | `routes/migration.ts` | export 与 import 都是 C |
 | `/api/auth`、`/api/session`、`/api/members`、`/api/workspaces` | 本仓库没有 | 平台新增，见 §6 |
-| `GET /api/health` | 本仓库没有 | 平台新增。无会话，返回 `{ "ok": true }`。不碰工作区库 |
+| `GET /api/health` | 本仓库没有 | 平台新增。无会话。库未配置时 `200` `{ "ok": true, "db": false }`，其它 `/api` 为 `503 DATABASE_UNAVAILABLE`。库通时 `200` `{ "ok": true, "db": true }`。库连不上时 `503`，`ok` 与 `db` 都是 false。不碰工作区库 |
 | `/api/sync` | `routes/sync.ts` | **不要。** hello / 拉事件 / peers / 局域网地址是 ①② 的对等协议 |
 | `/api/backups` | `routes/backups.ts` | **不要。** 那是本机 SQLite 文件的滚动备份。平台用自己的库备份 |
 
@@ -305,7 +307,7 @@ OpenAPI 还没有（`docs/EXTENSIBILITY.md` A.3 暂缓）。契约就是本仓�
 | 事件追加 | 每个工作区每分钟 600 条 |
 | 对接连接器数量 | 20 |
 
-流程条件数量上限 30，`quota` 为 `conditions`。一条 `when` 算一条；用 `&&` 或 `||` 拼起来按段数算。内置模块在边上标了 `providedBy`、并且该模块配置里没有声明式 manifest 的，不计入。客户自己加的、以及客户声明的模块带上的，计入。新账本有 3 条没有提供者的基础边（收货后直接完成、进入拣货、不拣货直接发货），这 3 条计入，所以还能再加 27 条。账本里已经有的条件可以原样保留，确认之后计入的条数变多并且超过 30 才拒绝。字段级业务规则的表达式语言仍未排期。订阅计费以后只改变这些数字，不改变 §6 的角色。
+流程条件数量上限 30，`quota` 为 `conditions`。字符串 `when` 按 `&&` 或 `||` 分段计重，至少 1。`op` 为 `module`、`cmp`、`in` 的叶子计 1；`all`、`any`、`not` 各计 1 加子节点。内置模块在边上标了 `providedBy`、并且该模块配置里没有声明式 manifest 的，不计入。客户自己加的、以及客户声明的模块带上的，计入。新账本有 3 条没有提供者的基础边（收货后直接完成、进入拣货、不拣货直接发货），这 3 条计入，所以还能再加 27 条。账本里已经有的条件可以原样保留，确认之后计入的条数变多并且超过 30 才拒绝。求值是封闭 JSON 树（`module`、`cmp`、`in`、`all`、`any`、`not`），没有 `eval`。旧的 `module.{id}.enabled` 字符串仍然有效。用 `&&` 或 `||` 拼起来的字符串在配额里按段计，提案时拒绝。不改库存条件的计法。订阅计费以后只改变这些数字，不改变 §6 的角色。
 
 平台现行文本以 OneWMSService/PLATFORM.md 为准。
 
@@ -313,16 +315,18 @@ OpenAPI 还没有（`docs/EXTENSIBILITY.md` A.3 暂缓）。契约就是本仓�
 
 ## 10. 平台第一版不做
 
-- 客户端离线账本、发件箱、与平台对账后再入库
-- 浏览器之间的对等同步，以及 `/api/sync`
-- 在本仓库的 `@one/server` 里做多租户或登录
-- 解冻 `profile.roles`，或让客户自定义角色、按角色隐藏字段
-- 消费助手定义上的 `allowedRoles`
-- 改已落盘事件的 actor 或 payload
-- 邮箱验证、忘记密码邮件、验证码登录
-- 为了平台去提前重写本仓库全部 SQL（Phase P 按 §4 的门槛再做）
-- 零知识加密。迁移包和账本在平台侧是明文。工作区密钥体系已从本仓库移除
-- 用 HTTP 把已停用工作区的 `onewms.db` 删掉
+条件语言、`allowedRoles` 的额外拒绝、扩展字段 `visibleTo`、邮箱验证与重置密码、两份路径合同、`settings.schema` 表单和示例模块 fixture 已经在仓库里，不再算不做。生产镜像要等单独批准后再换，本文不授权那次替换。
+
+- 客户端离线账本、命令发件箱、与平台对账后再入库。现在做会变成第二个写者。要等某个已签约现场连续断网，且断网期间必须完成收货或发货，并接受界面只显示未提交。
+- 浏览器之间的对等同步，以及 `/api/sync`、客户端 oplog。会破坏 `(workspace_id, actor, seq)` 单写者。
+- 在本仓库的 `@one/server` 里做多租户或登录。登录在 OneWMSService。
+- 解冻 `profile.roles`，或让客户自定义角色。账本里的 JSON 不能变成授权源。
+- 改已落盘事件的 actor 或 payload。回滚也不能把 `user_version` 改回去。
+- 验证码登录。管理员重置和邮件重置已经够恢复访问。
+- 为了平台去提前重写本仓库全部 SQL。Phase P 的开工线是一个生产工作区：`oplog` 不少于 100000 行且冷 `sync()` 超过 1 秒，或一个文件在每分钟不到 600 条时仍忙等。客户总数不是门槛。
+- 零知识加密。迁移包和账本在平台侧是明文。工作区密钥体系已从本仓库移除。
+- 用 HTTP 把已停用工作区的 `onewms.db` 删掉。清文件是运维操作。
+- A.1：浏览器直连的 base URL、CORS、`tauri://localhost`。支持路径仍是本机代理。勾选保持空。
 
 ---
 

@@ -91,6 +91,7 @@ const ACTION: Record<string, string> = {
   'profile.module.query': '查询功能',
   'profile.field.query': '查询字段',
   'tools.load': '加载工具说明',
+  'tasks.parallel': '并行小任务',
   'chat.attachment.read': '查看附件',
   'chat.attachment.apply': '按表格处理',
 };
@@ -143,6 +144,16 @@ function str(v: unknown): string | undefined {
 
 function textOf(args: Record<string, unknown>, payload: Record<string, unknown> | undefined, key: string): string | undefined {
   return str(payload?.[key]) ?? str(args[key]);
+}
+
+/** 配置提议的影响报告。确认弹窗和这张卡片用同一句效果。 */
+function proposalEffects(payload: Record<string, unknown> | undefined): string[] {
+  const report = rec(payload?.report);
+  const items = Array.isArray(report?.items) ? report.items : [];
+  return items
+    .map((item) => str(rec(item)?.description))
+    .filter((line): line is string => Boolean(line))
+    .slice(0, 6);
 }
 
 /** 去掉错误类名前缀，只留人能读的原因 */
@@ -348,7 +359,7 @@ function successTitle(
     case 'wms.stocktake.query':
       return { title: `查了盘点单${countSuffix(raw)}`, details: [] };
     case 'profile.propose':
-      return { title: '起草了配置变更，等你确认', details: [] };
+      return { title: '起草了配置变更，等你确认', details: proposalEffects(payload) };
     case 'memory.save':
       return { title: str(args.content) ? `记下了：${clip(str(args.content)!)}` : '记下了一条', details: [] };
     case 'memory.forget':
@@ -380,6 +391,10 @@ function successTitle(
           ? `加载了 ${group} 的完整说明`
           : '加载了工具说明';
       return { title, details: [] };
+    }
+    case 'tasks.parallel': {
+      const n = Array.isArray(args.tasks) ? args.tasks.length : undefined;
+      return { title: n ? `并行做了 ${n} 件小任务` : '并行做了几件小任务', details: [] };
     }
     case 'chat.attachment.read': {
       const file = str(payload?.name) ?? str(args.attachmentId);

@@ -1,3 +1,4 @@
+import { BookOutlined } from '@ant-design/icons';
 import { Badge, Button, Divider, Layout, Space, Tag, Tooltip, Typography } from 'antd';
 import { useConnection, useNodeHello, usePlatformMe, usePlatformToken } from '../api/hooks';
 import { logout, useSession } from '../api/auth';
@@ -14,7 +15,7 @@ import { face } from '../theme';
  * 退出登录必须在任何页面都够得着——库工没有用户页权限，不能只把出口放那儿。
  */
 export default function Topbar() {
-  const { navigate } = useAppNav();
+  const { page, navigate } = useAppNav();
   const connection = useConnection();
   const platform = connection.data?.mode === 'platform';
   const hello = useNodeHello(15000, !connection.isLoading && !platform);
@@ -80,6 +81,16 @@ export default function Topbar() {
         </Typography.Text>
       </Space>
       <Space size={8} align="center">
+        <Button
+          type="text"
+          size="small"
+          icon={<BookOutlined aria-hidden />}
+          aria-label="使用教程"
+          aria-current={page === 'guide' ? 'page' : undefined}
+          onClick={() => navigate('guide')}
+        >
+          使用教程
+        </Button>
         {auth.enabled && user && (
           <Space size={4} align="center">
             <Tag color="blue" style={{ marginInlineEnd: 0 }}>

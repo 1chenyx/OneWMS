@@ -22,6 +22,8 @@ import { assertZoneUse } from '../state/zone-use.js';
 import { assertLooseEnough } from '../state/lpn-policy.js';
 import { appendSerialPlans, planPutawaySerials } from '../state/serial-policy.js';
 import { assertLocationsNotCounting } from '../state/stocktake-lock.js';
+import { orderOwnerId, ownerEventField } from '../state/owner-policy.js';
+import { directedTargets, planDirectedPutaway, readPutawayRules } from '../state/putaway-direct.js';
 import {
   assertTransition,
   WORKFLOW_BY_DIRECTION,
@@ -52,7 +54,7 @@ export function createPutawayTools(resolveWorkspace: WorkspaceResolver): ToolDef
     id: 'wms.order.putaway',
     label: '上架确认',
     description:
-      '对已收货（received）的入库单做上架确认与归位。module.putaway 启用时这一步必做，已收货不能直接完成，要在上架里做。不带 targets = 纯确认（单据流转到「已上架」，不动库存）；带 targets = 把指定行从收货库位改派到目标库位（每处生成一对移库流水，批次与效期保留，流水 reason: putaway:单号）。同一行可以拆到多个库位：每一处写 quantity，合计不能超过本行，没分走的留在收货库位。同一行只去一处且不写 quantity 时整行搬走。targets 每项：skuCode 必填；fromLocationCode 源库位（可选，缺省 DEFAULT）；batchNo 批次（可选，缺省 DEFAULT）；toLocationCode 目标库位必填；quantity 可选。同一处（skuCode+源库位+批次+目标库位）只能写一行，重复写整单拒绝；上架量也不能超过本单在该源桶收的货（收货 − 已上架），别的单据的货挪不过来。要求单据处于已收货状态且上架模块启用。停用后本工具不可用，已收货直接完成。序列号商品必须整行上架，不能拆库位。目标库位划进了库区时，只能上到当前启用并且允许上架的分类（缺省是存货区和拣货区）。关掉的分类不再限制。',
+      '对已收货（received）的入库单做上架确认与归位。module.putaway 启用时这一步必做，已收货不能直接完成，要在上架里做。不带 targets = 纯确认（单据流转到「已上架」，不动库存）；带 targets = 把指定行从收货库位改派到目标库位（每处生成一对移库流水，批次与效期保留，流水 reason: putaway:单号）。同一行可以拆到多个库位：每一处写 quantity，合计不能超过本行，没分走的留在收货库位。同一行只去一处且不写 quantity 时整行搬走。targets 每项：skuCode 必填；fromLocationCode 源库位（可选，缺省 DEFAULT）；batchNo 批次（可选，缺省 DEFAULT）；toLocationCode 目标库位必填；quantity 可选。同一处（skuCode+源库位+批次+目标库位）只能写一行，重复写整单拒绝；上架量也不能超过本单在该源桶收的货（收货 − 已上架），别的单据的货挪不过来。要求单据处于已收货状态且上架模块启用。停用后本工具不可用，已收货直接完成。序列号商品必须整行上架，不能拆库位。目标库位划进了库区时，只能上到当前启用并且允许上架的分类（缺省是存货区和拣货区）。关掉的分类不再限制。设置 directed 打开后，不带 targets 就按规则把每一桶搬到系统指定的库位；带了 targets 则每一处都必须和该源桶的建议库位、数量一致。源库位已经是建议库位时不搬。没有能接的库位会拒绝。',
     permission: 'write',
     parameters: {
       type: 'object',
@@ -85,6 +87,10 @@ export function createPutawayTools(resolveWorkspace: WorkspaceResolver): ToolDef
         evalWhenCondition(t.when, snapshot.modules, orderWhenBag(order)),
       );
       assertTransition(activeTransitions, order.direction, order.state, 'putaway');
+      const putawayRules = readPutawayRules(snapshot.modules['module.putaway']?.settings);
+      const suggestions = planDirectedPutaway(ws, order);
+      const chosen = putawayRules.directed ? directedTargets(order.orderNo, suggestions, params.targets) : params.targets;
+      const ownerId = orderOwnerId(order);
 
       // 归位明细解析：源桶（SKU+源库位+批次）匹配入库单行。
       // 同一行可以拆到多处；不写 quantity 且只去一处时整行搬走。
@@ -99,7 +105,7 @@ export function createPutawayTools(resolveWorkspace: WorkspaceResolver): ToolDef
         batchNo: string;
         quantity: number | undefined;
       }[] = [];
-      for (const t of params.targets ?? []) {
+      for (const t of chosen ?? []) {
         const sku = ws.skus.byCode(t.skuCode);
         if (!sku) throw new SkuNotFoundError(t.skuCode);
         const from = resolveLocation(ws, t.fromLocationCode);
@@ -230,7 +236,7 @@ export function createPutawayTools(resolveWorkspace: WorkspaceResolver): ToolDef
             );
           }
         }
-        const available = ws.inventory.quantityOf(slot.line.skuId, slot.fromLocationId, slot.batchNo);
+        const available = ws.inventory.quantityOf(slot.line.skuId, slot.fromLocationId, slot.batchNo, ownerId);
         if (available + QTY_EPS < take) {
           throw new PutawaySourceShortError(slot.skuCode, slot.fromLocationCode, slot.batchNo, take, available);
         }
@@ -304,6 +310,7 @@ export function createPutawayTools(resolveWorkspace: WorkspaceResolver): ToolDef
             batchNo: m.batchNo,
             orderId: order.id,
             orderNo: order.orderNo,
+            ...ownerEventField(ownerId),
           });
           ctx.appendEvent(WMS_EVENT_TYPES.inventoryAdjusted, {
             skuId: m.line.skuId,
@@ -316,6 +323,7 @@ export function createPutawayTools(resolveWorkspace: WorkspaceResolver): ToolDef
             batchExpiryDate: m.batchExpiryDate,
             orderId: order.id,
             orderNo: order.orderNo,
+            ...ownerEventField(ownerId),
           });
         }
         appendSerialPlans(ctx, serialPlans);
@@ -336,11 +344,56 @@ export function createPutawayTools(resolveWorkspace: WorkspaceResolver): ToolDef
               }))
             : undefined,
         ...(warnings.length > 0 ? { warning: warnings.join(' ') } : {}),
+        ...(putawayRules.directed
+          ? {
+              suggestions: suggestions.map((row) => ({
+                skuCode: row.skuCode,
+                fromLocationCode: row.fromLocationCode,
+                batchNo: row.batchNo,
+                toLocationCode: row.toLocationCode,
+                quantity: row.quantity,
+                rule: row.rule,
+              })),
+            }
+          : {}),
       };
     },
   };
 
-  return [def(orderPutaway)];
+  const putawayPlan: ToolDefinition<{ orderNo: string }> = {
+    id: 'wms.putaway.plan',
+    label: '上架建议',
+    description:
+      '预览一张已收货入库单的定向上架建议。directed 关着时返回 directed=false 和空建议。开着时按规则给出每个源桶的目标库位，没有能接的库位会拒绝。纯读，不产生事件。',
+    permission: 'read',
+    parameters: {
+      type: 'object',
+      properties: {
+        orderNo: { type: 'string', description: '入库单号' },
+      },
+      required: ['orderNo'],
+    },
+    handler: (params, _ctx) => {
+      const ws = resolveWorkspace(_ctx.workspaceId);
+      ws.sync();
+      const order = ws.orders.byNo(params.orderNo);
+      if (!order) throw new OrderNotFoundError(params.orderNo);
+      if (order.direction !== 'in') throw new PutawayOnlyInboundError(params.orderNo);
+      const rules = readPutawayRules(ws.profile.getSnapshot().modules['module.putaway']?.settings);
+      if (!rules.directed) return { orderNo: order.orderNo, directed: false, suggestions: [] };
+      const suggestions = planDirectedPutaway(ws, order).map((row) => ({
+        skuCode: row.skuCode,
+        fromLocationCode: row.fromLocationCode,
+        batchNo: row.batchNo,
+        toLocationCode: row.toLocationCode,
+        quantity: row.quantity,
+        rule: row.rule,
+      }));
+      return { orderNo: order.orderNo, directed: true, suggestions };
+    },
+  };
+
+  return [def(orderPutaway), def(putawayPlan)];
 }
 
 function moveOf<T extends { skuId: string; batchExpiryDate?: string | null; serials?: readonly string[] }>(

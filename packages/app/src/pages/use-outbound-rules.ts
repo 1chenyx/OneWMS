@@ -45,20 +45,27 @@ export function readSpecified(settings: Record<string, unknown> | undefined, key
   return settings?.[key] === 'lock' ? 'lock' : 'prefer';
 }
 
+const ALLOCATION_EFFECT: Record<AllocationRule, string> = {
+  strict: '没写批次时只扣默认批次，别的批次不会被自动拿走',
+  fifo: '先入库的批次先扣，不管哪天到期',
+  fefo: '先扣快过期的，没写效期的放在最后',
+};
+
 export function allocationResult(rule: AllocationRule): string {
-  return `批次怎么扣改为${ALLOCATION_LABEL[rule]}。没在单据上另选的，按这个扣。已经开出的单还是原来的批次。`;
+  return `批次怎么扣改为${ALLOCATION_LABEL[rule]}。${ALLOCATION_EFFECT[rule]}。已经开出的单还是原来的批次。`;
 }
 
 export function expiredResult(on: boolean): string {
   return on
-    ? '打开过期拦截。拣货和发货会拒绝已经过期的批次，按规则扣的时候也会跳过。已经在做的单，下次拣货或发货也按这条查。'
+    ? '打开过期拦截。效期早于今天的批次不能拣、不能发；今天到期的还能出。没写效期的不算过期。已经在做的单，下次拣货或发货也按这条查。'
     : '关掉过期拦截。过期批次可以照常拣货和发货。';
 }
 
 export function specifiedResult(kind: '批次' | '库位', rule: SpecifiedRule): string {
+  const always = kind === '批次' ? '退货单和序列号商品始终不能换批次。' : '序列号商品始终不能换库位。';
   return rule === 'lock'
-    ? `写了${kind}的行改为不能换。没在单据上另选的按这个。退货和序列号商品本来就不能换。`
-    : `写了${kind}的行改为可以换。没在单据上另选的按这个。退货和序列号商品仍然不能换。`;
+    ? `写了${kind}的行改为不能换。只能按单据上写的${kind}出。${always}`
+    : `写了${kind}的行改为可以换。拣货可以改。${always}`;
 }
 
 export function useOutboundRules() {

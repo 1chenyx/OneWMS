@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { CSSProperties, ReactNode } from 'react';
 import {
+  AppstoreOutlined,
   ArrowDownOutlined,
   ArrowUpOutlined,
   ContainerOutlined,
@@ -435,6 +436,9 @@ function WorkloadView() {
   ];
   if (showQueue(modules, 'module.wave', data?.waveOpen ?? 0)) {
     tiles.push({ key: 'wave', label: '待拣波次', value: data?.waveOpen ?? 0, hint: '去波次', page: 'wave', icon: <PartitionOutlined /> });
+  }
+  if (showQueue(modules, 'module.batchpick', data?.batchOpen ?? 0)) {
+    tiles.push({ key: 'seed', label: '待分播', value: data?.batchOpen ?? 0, hint: '去分播', page: 'seed', icon: <AppstoreOutlined /> });
   }
   if (showQueue(modules, 'module.picking', data?.pickingOpen ?? 0)) {
     tiles.push({ key: 'pick', label: '拣货中', value: data?.pickingOpen ?? 0, hint: '去拣货单', page: 'pickings', icon: <ContainerOutlined /> });

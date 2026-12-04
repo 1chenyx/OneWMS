@@ -4,6 +4,7 @@ import type {
   InventoryReservedPayload,
 } from '../events/catalog.js';
 import { QTY_EPS, codeOfLocation } from './inventory-policy.js';
+import { orderOwnerId, ownerEventField, ownerIdOf } from './owner-policy.js';
 
 /** 占用行的稳定 id：同一单据同一桶只有一笔。 */
 export function reservationId(
@@ -22,6 +23,7 @@ export function reservationEnabled(ws: WmsWorkspace): boolean {
 interface ReservableOrder {
   readonly id: string;
   readonly orderNo: string;
+  readonly ownerId?: string;
 }
 
 interface ReservableLine {
@@ -55,6 +57,7 @@ export function planReservations(
       locationCode: codeOfLocation(ws, line.locationId),
       batchNo: line.batchNo,
       quantity: line.quantity,
+      ...ownerEventField(orderOwnerId(order)),
     });
   }
   return planned;
@@ -156,6 +159,7 @@ export function planReservationSync(
       locationCode: codeOfLocation(ws, claim.locationId),
       batchNo: claim.batchNo,
       quantity: claim.quantity,
+      ...ownerEventField(orderOwnerId(order)),
     });
   }
   return { releases, reserves };
@@ -167,7 +171,9 @@ export function bucketReservationNotice(
   skuId: string,
   locationId: string,
   batchNo: string,
+  ownerId: string = '',
 ): string | undefined {
+  const owner = ownerIdOf(ownerId);
   const rows = ws.inventory
     .listReservations()
     .filter(
@@ -175,6 +181,7 @@ export function bucketReservationNotice(
         row.skuId === skuId &&
         row.locationId === locationId &&
         row.batchNo === batchNo &&
+        ownerIdOf(row.ownerId) === owner &&
         row.quantity > QTY_EPS,
     );
   if (rows.length === 0) return undefined;

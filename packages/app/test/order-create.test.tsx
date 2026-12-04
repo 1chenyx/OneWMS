@@ -5,12 +5,14 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { App as AntApp, ConfigProvider } from 'antd';
 import OrdersPage from '../src/pages/OrdersPage';
 import { AppNavProvider } from '../src/app-nav';
+import { api } from '../src/api/client';
 
 /**
  * 新建出入库单是整页，不是弹窗。扫码写入明细。出库规则只提示，不在这张单上选。
  */
 
 const createMock = vi.fn();
+let ownerEnabled = false;
 const numbering = vi.hoisted(() => ({
   data: undefined as { place: string; value: string; pattern: string } | undefined,
 }));
@@ -70,13 +72,25 @@ const skusFixture = [
 ];
 
 vi.mock('../src/api/hooks', () => ({
-  useProfileSnapshot: () => ({ isLoading: false, data: snapshotFixture }),
+  useProfileSnapshot: () => ({
+    isLoading: false,
+    data: ownerEnabled
+      ? {
+          ...snapshotFixture,
+          modules: {
+            ...snapshotFixture.modules,
+            'module.owner': { enabled: true, version: '0.1.0', settings: {} },
+          },
+        }
+      : snapshotFixture,
+  }),
   useOrders: () => ({ isLoading: false, data: [] }),
   useOrderConflicts: () => ({ isLoading: false, data: [] }),
   useAcceptConflict: () => ({ mutate: vi.fn(), isPending: false }),
   useDismissConflict: () => ({ mutate: vi.fn(), isPending: false }),
   useTransitionOrder: () => ({ mutateAsync: vi.fn(), isPending: false, variables: undefined }),
   useCreateOrder: () => ({ mutateAsync: createMock, isPending: false }),
+  useGs1Bind: () => ({ mutate: vi.fn(), isPending: false }),
   useNextNumber: () => ({ isLoading: false, data: numbering.data }),
   usePutawayOrder: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useReviseOrder: () => ({ mutateAsync: vi.fn(), isPending: false }),
@@ -99,6 +113,20 @@ vi.mock('../src/api/hooks', () => ({
     ],
   }),
   useSkus: () => ({ isLoading: false, data: skusFixture }),
+  useOwners: () => ({
+    isLoading: false,
+    data: [
+      {
+        id: 'ow-1',
+        ownerCode: 'OW-A',
+        name: '甲货主',
+        note: null,
+        status: 'active' as const,
+        createdAt: '2026-11-07T08:00:00.000Z',
+        updatedAt: '2026-11-07T08:00:00.000Z',
+      },
+    ],
+  }),
   useLocations: () => ({
     isLoading: false,
     data: [
@@ -167,9 +195,13 @@ beforeEach(() => {
   createMock.mockReset();
   createMock.mockResolvedValue({ orderId: 'o-new', orderNo: 'IN-1', state: 'created' });
   localStorage.clear(); // 录入单位记忆（owms:line-unit-memory）不能跨用例串
+  // 箱码和编码不是 GS1。解析返回 plain 后，页面仍按原来的条码去对。
+  vi.spyOn(api, 'gs1Parse').mockResolvedValue({ ok: true, kind: 'plain' });
 });
 
 afterEach(() => {
+  ownerEnabled = false;
+  vi.restoreAllMocks();
   cleanup();
 });
 
@@ -183,6 +215,7 @@ describe('新建出入库单', () => {
     expect(screen.getByRole('heading', { name: '新建入库单' })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: '入库单' })).not.toBeInTheDocument();
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByRole('combobox', { name: '货主' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: /到货预报/ })).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: '批次' })).toBeInTheDocument();
     expect(screen.getByRole('columnheader', { name: '效期' })).toBeInTheDocument();
@@ -207,7 +240,7 @@ describe('新建出入库单', () => {
     expect(screen.queryByRole('radio', { name: /先进先出/ })).not.toBeInTheDocument();
     expect(screen.queryByText('指定过的批次')).not.toBeInTheDocument();
     expect(screen.queryByText('指定过的库位')).not.toBeInTheDocument();
-    await user.type(screen.getByPlaceholderText(/扫条码或编码/), '6901234567892{Enter}');
+    await user.type(screen.getByPlaceholderText(/回车加入/), '6901234567892{Enter}');
     expect(await screen.findByText('螺丝')).toBeInTheDocument();
     expect(screen.getAllByText(/可用 25 个/).length).toBeGreaterThan(0);
     expect(screen.getByText('A-01')).toBeInTheDocument();
@@ -230,7 +263,7 @@ describe('新建出入库单', () => {
     const user = userEvent.setup();
     render(wrap(<OrdersPage direction="out" />));
     await user.click(screen.getByRole('button', { name: /新建单据/ }));
-    await user.type(screen.getByPlaceholderText(/扫条码或编码/), '6901234567892{Enter}');
+    await user.type(screen.getByPlaceholderText(/回车加入/), '6901234567892{Enter}');
     const bucketRow = (await screen.findByText('A-01')).closest('tr');
     expect(bucketRow).not.toBeNull();
     await user.click(within(bucketRow as HTMLElement).getByRole('button', { name: '用这桶' }));
@@ -254,7 +287,7 @@ describe('新建出入库单', () => {
     expect(field).toHaveValue('OUT-20261110-0001');
     await user.clear(field);
     await user.type(field, 'OUT-9');
-    await user.type(screen.getByPlaceholderText(/扫条码或编码/), '6901234567892{Enter}');
+    await user.type(screen.getByPlaceholderText(/回车加入/), '6901234567892{Enter}');
     const bucketRow = (await screen.findByText('A-01')).closest('tr');
     expect(bucketRow).not.toBeNull();
     await user.click(within(bucketRow as HTMLElement).getByRole('button', { name: '用这桶' }));
@@ -272,7 +305,7 @@ describe('新建出入库单', () => {
     const user = userEvent.setup();
     render(wrap(<OrdersPage direction="in" />));
     await user.click(screen.getByRole('button', { name: /新建单据/ }));
-    await user.type(screen.getByPlaceholderText(/扫条码或编码/), 'C-3{Enter}');
+    await user.type(screen.getByPlaceholderText(/回车加入/), 'C-3{Enter}');
     expect(await screen.findByText('可乐')).toBeInTheDocument();
 
     // 默认基本单位：没有换算预览，分段按钮里基本单位选中
@@ -300,7 +333,7 @@ describe('新建出入库单', () => {
     const user = userEvent.setup();
     render(wrap(<OrdersPage direction="in" />));
     await user.click(screen.getByRole('button', { name: /新建单据/ }));
-    await user.type(screen.getByPlaceholderText(/扫条码或编码/), 'C-3{Enter}');
+    await user.type(screen.getByPlaceholderText(/回车加入/), 'C-3{Enter}');
     expect(await screen.findByText('可乐')).toBeInTheDocument();
 
     const qty = screen.getByLabelText('数量');
@@ -320,7 +353,7 @@ describe('新建出入库单', () => {
     const user = userEvent.setup();
     render(wrap(<OrdersPage direction="in" />));
     await user.click(screen.getByRole('button', { name: /新建单据/ }));
-    await user.type(screen.getByPlaceholderText(/扫条码或编码/), 'C-3{Enter}');
+    await user.type(screen.getByPlaceholderText(/回车加入/), 'C-3{Enter}');
     expect(await screen.findByText('可乐')).toBeInTheDocument();
     await user.click(screen.getByText('箱(24)')); // 记住 in:C-3 = 箱
     await user.click(screen.getByRole('button', { name: '保存单据' }));
@@ -328,7 +361,7 @@ describe('新建出入库单', () => {
 
     // 保存成功自动回列表：再开一单，扫同一货直接带上次的单位
     await user.click(screen.getByRole('button', { name: /新建单据/ }));
-    await user.type(screen.getByPlaceholderText(/扫条码或编码/), 'C-3{Enter}');
+    await user.type(screen.getByPlaceholderText(/回车加入/), 'C-3{Enter}');
     // 再扫：直接带上次的单位（1 箱 → = 24 瓶）
     expect(await screen.findByText('= 24 瓶')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '保存单据' }));
@@ -340,7 +373,7 @@ describe('新建出入库单', () => {
 
     // 没有包装的货（A-1）：记忆里没有它的条目，照旧按基本单位
     await user.click(screen.getByRole('button', { name: /新建单据/ }));
-    await user.type(screen.getByPlaceholderText(/扫条码或编码/), '6901234567892{Enter}');
+    await user.type(screen.getByPlaceholderText(/回车加入/), '6901234567892{Enter}');
     expect(await screen.findByText('螺丝')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: '保存单据' }));
     await waitFor(() => expect(createMock).toHaveBeenCalledTimes(3));
@@ -355,16 +388,16 @@ describe('新建出入库单', () => {
     render(wrap(<OrdersPage direction="in" />));
     await user.click(screen.getByRole('button', { name: /新建单据/ }));
 
-    await user.type(screen.getByPlaceholderText(/扫条码或编码/), '690BOX{Enter}');
+    await user.type(screen.getByPlaceholderText(/回车加入/), '690BOX{Enter}');
     expect(await screen.findByText(/已记入 C-3 · 可乐（按箱）/)).toBeInTheDocument();
     expect(await screen.findByText('= 24 瓶')).toBeInTheDocument();
 
     // 再扫一枪箱码 → 同货同单位累计：2 箱
-    await user.type(screen.getByPlaceholderText(/扫条码或编码/), '690BOX{Enter}');
+    await user.type(screen.getByPlaceholderText(/回车加入/), '690BOX{Enter}');
     expect(await screen.findByText('= 48 瓶')).toBeInTheDocument();
 
     // 扫 SKU 编码（基本单位语义）→ 另起一行按瓶记，不并进箱行（消息不带「按箱」）
-    await user.type(screen.getByPlaceholderText(/扫条码或编码/), 'C-3{Enter}');
+    await user.type(screen.getByPlaceholderText(/回车加入/), 'C-3{Enter}');
     expect(await screen.findByText('已记入 C-3 · 可乐')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: '保存单据' }));
@@ -382,7 +415,7 @@ describe('新建出入库单', () => {
     const user = userEvent.setup();
     render(wrap(<OrdersPage direction="in" />));
     await user.click(screen.getByRole('button', { name: /新建单据/ }));
-    await user.type(screen.getByPlaceholderText(/扫条码或编码/), 'C-3{Enter}');
+    await user.type(screen.getByPlaceholderText(/回车加入/), 'C-3{Enter}');
     const qty = await screen.findByLabelText('数量');
     fireEvent.change(qty, { target: { value: '5' } });
     await waitFor(() => expect((qty as HTMLInputElement).value).toBe('5'));
@@ -399,7 +432,7 @@ describe('新建出入库单', () => {
     const user = userEvent.setup();
     render(wrap(<OrdersPage direction="out" />));
     await user.click(screen.getByRole('button', { name: /新建单据/ }));
-    await user.type(screen.getByPlaceholderText(/扫条码或编码/), 'C-3{Enter}');
+    await user.type(screen.getByPlaceholderText(/回车加入/), 'C-3{Enter}');
     expect(await screen.findByText('可乐')).toBeInTheDocument();
 
     await user.click(screen.getByText('箱(24)'));
@@ -411,5 +444,29 @@ describe('新建出入库单', () => {
     await user.click(screen.getByRole('button', { name: '保存单据' }));
     expect(await screen.findByText(/不够出 48/)).toBeInTheDocument();
     expect(createMock).not.toHaveBeenCalled();
+  });
+
+  it('多货主开着时列表有货主列，开单必须选择并带上编码', async () => {
+    ownerEnabled = true;
+    const user = userEvent.setup();
+    render(wrap(<OrdersPage direction="in" />));
+    expect(screen.getByRole('columnheader', { name: '货主' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: /新建单据/ }));
+    await user.type(screen.getByPlaceholderText(/回车加入/), 'A-1{Enter}');
+    expect(await screen.findByText('螺丝')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '保存单据' }));
+    expect(await screen.findByText('先选择货主')).toBeInTheDocument();
+    expect(createMock).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole('combobox', { name: '货主' }));
+    await user.click(await screen.findByText('OW-A · 甲货主'));
+    await user.click(screen.getByRole('button', { name: '保存单据' }));
+    await waitFor(() => expect(createMock).toHaveBeenCalledTimes(1));
+    expect(createMock).toHaveBeenCalledWith({
+      direction: 'in',
+      ownerCode: 'OW-A',
+      lines: [{ skuCode: 'A-1', quantity: 1 }],
+    });
   });
 });

@@ -5,7 +5,7 @@ import { useProfileSnapshot, useUiPages } from '../api/hooks';
 import type { UiPageDescriptor } from '../api/client';
 import { useAppNav } from '../app-nav';
 import type { Page } from '../app-nav';
-import { NAV_CATEGORIES, categoryOfPage, navCategoryFor, navIconFor } from '../nav';
+import { NAV_CATEGORIES, navCategoryFor, navCategoryKey, navIconFor } from '../nav';
 import type { CategoryKey, NavCategory, NavItem } from '../nav';
 import { canVisitPage } from '../lib/session';
 import { isMobileDevice } from '../lib/device';
@@ -28,10 +28,10 @@ export default function ModuleRail() {
   const [hotKey, setHotKey] = useState<CategoryKey | null>(null);
   const descriptors = uiPages.data?.pages;
   const dynamic = useMemo(() => dynamicItemsByCategory(descriptors), [descriptors]);
-  // 动态页面不在 NAV_CATEGORIES 里，categoryOfPage 只会兜底到第一个大类（看板），
-  // 高亮就错了——所以先问页面清单，问不到再走内置那套（兜底逻辑原样保留）
+  // 动态页面不在 NAV_CATEGORIES 里，按大类名兜底会误亮看板。
+  // 先问页面清单；内置页只亮浮窗里真正有的那一类。使用教程不在浮窗里，哪一类都不亮。
   const current = descriptors?.find((item) => item.id === page);
-  const activeKey = current ? navCategoryFor(current.category) : categoryOfPage(page).key;
+  const activeKey = current ? navCategoryFor(current.category) : navCategoryKey(page);
 
   const pick = (next: Page) => {
     navigate(next);

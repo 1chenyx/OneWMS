@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type Ref } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type ReactNode, type Ref } from 'react';
 import JsBarcode from 'jsbarcode';
 import QRCode from 'qrcode';
 import type { BarcodeItem, DesignItem, PlacedItem, PrintDoc, PrintTemplate, TableItem, TextItem } from '../lib/print-template';
@@ -310,7 +310,7 @@ function ItemBody({
   return <TableView item={item} doc={doc} live={editing && Boolean(onTableChange)} onChange={onTableChange} onActivate={onActivate} />;
 }
 
-function boxStyle(placed: PlacedItem, pxPerMm: number | undefined, selected: boolean): CSSProperties {
+function boxStyle(placed: PlacedItem, pxPerMm: number | undefined): CSSProperties {
   const { item, y, h } = placed;
   const unit = (mm: number) => (pxPerMm ? `${mm * pxPerMm}px` : `${mm}mm`);
   return {
@@ -322,8 +322,21 @@ function boxStyle(placed: PlacedItem, pxPerMm: number | undefined, selected: boo
     boxSizing: 'border-box',
     overflow: 'hidden',
     userSelect: 'none',
-    outline: selected ? '1px solid #1677ff' : undefined,
     cursor: pxPerMm ? 'move' : undefined,
+  };
+}
+
+function editorGrid(pxPerMm: number): CSSProperties {
+  const fine = `${pxPerMm * 5}px ${pxPerMm * 5}px`;
+  const coarse = `${pxPerMm * 10}px ${pxPerMm * 10}px`;
+  return {
+    backgroundImage: [
+      'linear-gradient(to right, rgba(23, 23, 23, 0.07) 1px, transparent 1px)',
+      'linear-gradient(to bottom, rgba(23, 23, 23, 0.07) 1px, transparent 1px)',
+      'linear-gradient(to right, rgba(23, 23, 23, 0.16) 1px, transparent 1px)',
+      'linear-gradient(to bottom, rgba(23, 23, 23, 0.16) 1px, transparent 1px)',
+    ].join(','),
+    backgroundSize: [fine, fine, coarse, coarse].join(','),
   };
 }
 
@@ -337,6 +350,8 @@ export function PaperFace({
   paperRef,
   labelCell,
   onTableChange,
+  grid,
+  overlay,
 }: {
   template: PrintTemplate;
   doc: PrintDoc;
@@ -349,6 +364,10 @@ export function PaperFace({
   labelCell?: boolean;
   /** 编辑器里改明细列。打印不传 */
   onTableChange?: (next: TableItem) => void;
+  /** 编辑器里的 5 mm 网格。打印不传 */
+  grid?: boolean;
+  /** 盖在纸上的编辑层，例如双击后的文字框。打印不传 */
+  overlay?: ReactNode;
 }) {
   const placed = placeItems(template, doc);
   const unit = (mm: number) => (pxPerMm ? `${mm * pxPerMm}px` : `${mm}mm`);
@@ -360,19 +379,27 @@ export function PaperFace({
       ref={paperRef}
       data-testid={testId}
       className={labelCell ? 'label-cell' : undefined}
-      onMouseDown={onSelect ? () => onSelect(null) : undefined}
+      onMouseDown={
+        onSelect
+          ? (event) => {
+              if ((event.target as HTMLElement).closest('[data-editor-overlay]')) return;
+              onSelect(null);
+            }
+          : undefined
+      }
       style={{
         position: 'relative',
         width: unit(template.paper.widthMm),
         height: labelCell || pxPerMm ? unit(pageH) : undefined,
         minHeight: unit(pageH),
         boxSizing: 'border-box',
-        background: '#fff',
+        backgroundColor: '#fff',
         color: '#000',
         fontFamily: PAPER_FONT,
-        boxShadow: pxPerMm ? '0 1px 6px rgba(0, 0, 0, 0.12)' : undefined,
+        boxShadow: pxPerMm ? '0 8px 24px rgba(23, 23, 23, 0.12)' : undefined,
         border: labelCell && !pxPerMm ? '1px dashed #d9d9d9' : undefined,
         flex: 'none',
+        ...(grid && pxPerMm ? editorGrid(pxPerMm) : null),
       }}
     >
       {pxPerMm ? (
@@ -383,7 +410,7 @@ export function PaperFace({
             top: unit(template.paper.marginMm),
             right: unit(template.paper.marginMm),
             bottom: unit(template.paper.marginMm),
-            border: '1px dashed rgba(22, 119, 255, 0.35)',
+            border: '1px dashed rgba(23, 23, 23, 0.28)',
             pointerEvents: 'none',
           }}
         />
@@ -392,7 +419,8 @@ export function PaperFace({
         <div
           key={entry.item.id}
           data-item-id={entry.item.id}
-          style={boxStyle(entry, pxPerMm, selectedId === entry.item.id)}
+          className={pxPerMm ? (selectedId === entry.item.id ? 'print-block is-selected' : 'print-block') : undefined}
+          style={boxStyle(entry, pxPerMm)}
           onMouseDown={
             onSelect
               ? (event) => {
@@ -411,6 +439,7 @@ export function PaperFace({
           />
         </div>
       ))}
+      {overlay}
     </div>
   );
 }

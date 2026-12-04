@@ -25,6 +25,7 @@ import {
   listWarehouseStock,
   listCarriers,
   listShipments,
+  listOwners,
   listZones,
   getProduct,
   listProducts,
@@ -47,6 +48,8 @@ import {
   listPickingsWithLines,
   listWaves,
   getWave,
+  listBatches,
+  getBatch,
   listStocktakes,
   getTransferDetail,
   listTransfers,
@@ -57,6 +60,7 @@ import {
   TransferNotFoundError,
   ScrapNotFoundError,
   WaveNotFoundError,
+  BatchNotFoundError,
   withPickingLines,
   redactEntityRecords,
 } from '@one/wms';
@@ -70,6 +74,8 @@ const LIST_PAGE_MAX = 200;
 function presentSkus(ws: WmsWorkspace, rows: readonly SkuRecord[]) {
   const packagingOn = ws.profile.getSnapshot().modules['module.packaging']?.enabled === true;
   const presented = withProductCode(ws, rows).map((row) => {
+    const { putawayLocationId, ...rest } = row;
+    const putawayLocation = putawayLocationId ? ws.locations.byId(putawayLocationId) : undefined;
     const gtins = ws.gtins
       .ofSku(row.id)
       .map((item) => ({ gtin: item.gtin, qtyPerCode: item.qtyPerCode }));
@@ -91,7 +97,8 @@ function presentSkus(ws: WmsWorkspace, rows: readonly SkuRecord[]) {
           }))
       : [];
     return {
-      ...row,
+      ...rest,
+      ...(putawayLocation ? { putawayLocationCode: putawayLocation.locationCode } : {}),
       ...(gtins.length > 0 ? { gtins } : {}),
       ...(packLevels.length > 0 ? { packLevels } : {}),
     };
@@ -497,6 +504,36 @@ export function wmsRoutes(ctx: AppContext): Hono {
         ),
       );
     })
+    // ── 分播：多张出库单按格口播种，整批生成一张拣货单 ──
+    .get('/batches', (c) => c.json(listBatches(ctx.ws)))
+    .get('/batches/:no', (c) => {
+      const batch = getBatch(ctx.ws, c.req.param('no'));
+      if (!batch) throw new BatchNotFoundError(c.req.param('no'));
+      return c.json(batch);
+    })
+    .post('/batches', async (c) => {
+      const body = await c.req.json();
+      return c.json(await ctx.ws.tools.invoke('wms.batch.create', body, resolveActor(ctx, c)), 201);
+    })
+    .post('/batches/:no/pick', async (c) => {
+      const body = await c.req.json().catch(() => ({}));
+      return c.json(
+        await ctx.ws.tools.invoke(
+          'wms.batch.pick',
+          { ...body, batchNo: c.req.param('no') },
+          resolveActor(ctx, c),
+        ),
+      );
+    })
+    .post('/batches/:no/cancel', async (c) => {
+      return c.json(
+        await ctx.ws.tools.invoke(
+          'wms.batch.cancel',
+          { batchNo: c.req.param('no') },
+          resolveActor(ctx, c),
+        ),
+      );
+    })
     // ── 运营看板：各维度独立端点（独立拉取；写操作按 dashboard 前缀一起失效）──
     .get('/dashboard/overview', (c) => c.json(getDashboardOverview(ctx.ws)))
     .get('/dashboard/flow-trend', (c) => {
@@ -668,6 +705,11 @@ export function wmsRoutes(ctx: AppContext): Hono {
       );
       return c.json(result);
     })
+    .get('/orders/:orderNo/putaway-plan', async (c) =>
+      c.json(
+        await ctx.ws.tools.invoke('wms.putaway.plan', { orderNo: c.req.param('orderNo') }, resolveActor(ctx, c)),
+      ),
+    )
     // 上架确认与归位（M21，module.putaway）：body.targets 可选，缺省 = 纯确认
     .post('/orders/:orderNo/putaway', async (c) => {
       const body = await c.req.json().catch(() => ({}));
@@ -692,6 +734,7 @@ export function wmsRoutes(ctx: AppContext): Hono {
           q: c.req.query('q') || undefined,
           skuCode: c.req.query('skuCode') || undefined,
           lowOnly: c.req.query('lowOnly') === '1',
+          ownerCode: c.req.query('ownerCode') || undefined,
         }),
       );
     })
@@ -718,6 +761,7 @@ export function wmsRoutes(ctx: AppContext): Hono {
             c.req.query('unassigned'),
             c.req.query('warehouseCode'),
           ),
+          ownerCode: c.req.query('ownerCode') || undefined,
         }),
       );
     })
@@ -732,6 +776,7 @@ export function wmsRoutes(ctx: AppContext): Hono {
         .map((r) => {
           const sku = ctx.ws.skus.byId(r.skuId);
           const loc = ctx.ws.locations.byId(r.locationId);
+          const owner = r.ownerId ? ctx.ws.owners.byId(r.ownerId) : undefined;
           return {
             skuCode: sku?.skuCode ?? '(未知)',
             name: sku?.name ?? '',
@@ -740,6 +785,7 @@ export function wmsRoutes(ctx: AppContext): Hono {
             batchNo: r.batchNo,
             batchExpiryDate: r.batchExpiryDate,
             quantity: r.quantity,
+            ...(owner ? { ownerCode: owner.ownerCode } : {}),
           };
         });
       return c.json(rows);
@@ -827,6 +873,35 @@ export function wmsRoutes(ctx: AppContext): Hono {
     .get('/warehouses/:warehouseCode/stock', (c) =>
       c.json(listWarehouseStock(ctx.ws, c.req.param('warehouseCode'))),
     )
+    .get('/owners', (c) => c.json(listOwners(ctx.ws).owners))
+    .post('/owners', async (c) => {
+      const body = await c.req.json();
+      return c.json(await ctx.ws.tools.invoke('wms.owner.create', body, resolveActor(ctx, c)), 201);
+    })
+    .put('/owners/:ownerCode', async (c) => {
+      const body = await c.req.json();
+      return c.json(
+        await ctx.ws.tools.invoke(
+          'wms.owner.update',
+          { ...body, ownerCode: c.req.param('ownerCode') },
+          resolveActor(ctx, c),
+        ),
+      );
+    })
+    .post('/owners/:ownerCode/archive', async (c) => {
+      const body = await c.req.json().catch(() => ({}));
+      return c.json(
+        await ctx.ws.tools.invoke(
+          'wms.owner.archive',
+          { ...body, ownerCode: c.req.param('ownerCode') },
+          resolveActor(ctx, c),
+        ),
+      );
+    })
+    .post('/owners/assign', async (c) => {
+      const body = await c.req.json();
+      return c.json(await ctx.ws.tools.invoke('wms.owner.assign', body, resolveActor(ctx, c)));
+    })
     .get('/carriers', (c) => c.json(listCarriers(ctx.ws)))
     .post('/carriers', async (c) => {
       const body = await c.req.json();

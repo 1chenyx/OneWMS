@@ -2,7 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   PRINT_KINDS,
   addDocField,
+  alignItem,
+  bringToFront,
   defaultTemplate,
+  duplicateItem,
   parseTemplate,
   placeItems,
   readTemplate,
@@ -65,6 +68,23 @@ describe('打印版式', () => {
     const added = addDocField(defaultTemplate('order.out'), 'orderNo');
     const text = added.items.find((item) => item.type === 'text' && item.text.includes('{orderNo}'));
     expect(text && text.type === 'text' ? text.text : '').toContain('单号：{orderNo}');
+  });
+
+  it('拖到指定毫米，也能靠齐、铺满和复制', () => {
+    const base = defaultTemplate('order.out');
+    const dropped = addDocField(base, 'orderNo', { x: 30, y: 40 });
+    const text = dropped.items.find((item) => item.type === 'text' && item.text.includes('{orderNo}'));
+    if (!text) throw new Error('text');
+    expect(text).toMatchObject({ x: 30, y: 40 });
+    const aligned = alignItem(dropped, text.id, 'left');
+    expect(aligned.items.find((item) => item.id === text.id)).toMatchObject({ x: base.paper.marginMm });
+    const filled = alignItem(dropped, text.id, 'fill');
+    const wide = filled.items.find((item) => item.id === text.id);
+    expect(wide).toMatchObject({ x: base.paper.marginMm, w: base.paper.widthMm - base.paper.marginMm * 2 });
+    const copied = duplicateItem(aligned, text.id);
+    expect(copied.items.filter((item) => item.type === 'text' && item.text.includes('{orderNo}'))).toHaveLength(2);
+    const front = bringToFront(dropped, dropped.items[0]!.id);
+    expect(front.items[front.items.length - 1]?.id).toBe(dropped.items[0]!.id);
   });
 
   it('退货和预报用自己的版式，盘点单留着实盘空格', () => {

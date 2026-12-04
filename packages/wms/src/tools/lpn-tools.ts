@@ -22,6 +22,7 @@ import {
 } from '../state/inventory-policy.js';
 import { assertLpnEnabled } from '../state/lpn-policy.js';
 import { planQuantitySerials, appendSerialPlans, serialEnabled } from '../state/serial-policy.js';
+import { bucketOwnerId, ownerEventField } from '../state/owner-policy.js';
 import { assertLocationsNotCounting } from '../state/stocktake-lock.js';
 import { def, type WorkspaceResolver } from './tool-def.js';
 
@@ -65,6 +66,7 @@ export function createLpnTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
     quantity: number;
     batchNo?: string;
     serials?: string[];
+    ownerCode?: string;
   }> = {
     id: 'wms.lpn.pack',
     label: '装托',
@@ -94,7 +96,8 @@ export function createLpnTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
       if (!sku) throw new SkuNotFoundError(params.skuCode);
       const quantity = assertPositiveQty(params.quantity, 'quantity');
       const batch = resolveBatch(params.batchNo, undefined);
-      const onHand = ws.inventory.quantityOf(sku.id, lpn.locationId, batch.batchNo);
+      const ownerId = bucketOwnerId(ws, sku.id, lpn.locationId, batch.batchNo, params.ownerCode);
+      const onHand = ws.inventory.quantityOf(sku.id, lpn.locationId, batch.batchNo, ownerId);
       const packed = ws.lpns.packedAt(lpn.locationId, sku.id, batch.batchNo);
       const loose = quantizeQty(onHand - packed);
       if (loose + QTY_EPS < quantity) {
@@ -238,8 +241,11 @@ export function createLpnTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
       const to = resolveLocation(ws, params.toLocationCode);
       if (to.locationId === lpn.locationId) throw new Error('TOOL_REJECTED: 源库位与目标库位相同');
       const lines = ws.lpns.lines(lpn.id);
+      const lineOwners = new Map<string, string>();
       for (const line of lines) {
-        const onHand = ws.inventory.quantityOf(line.skuId, lpn.locationId, line.batchNo);
+        const ownerId = bucketOwnerId(ws, line.skuId, lpn.locationId, line.batchNo);
+        lineOwners.set(`${line.skuId}\u0000${line.batchNo}`, ownerId);
+        const onHand = ws.inventory.quantityOf(line.skuId, lpn.locationId, line.batchNo, ownerId);
         if (onHand + QTY_EPS < line.quantity) {
           const sku = ws.skus.byId(line.skuId);
           throw new InsufficientStockError(
@@ -283,6 +289,7 @@ export function createLpnTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
         for (const line of lines) {
           const sku = ws.skus.byId(line.skuId);
           const skuCode = sku?.skuCode ?? line.skuId;
+          const ownerId = lineOwners.get(`${line.skuId}\u0000${line.batchNo}`) ?? '';
           ctx.appendEvent(WMS_EVENT_TYPES.inventoryAdjusted, {
             skuId: line.skuId,
             skuCode,
@@ -291,6 +298,7 @@ export function createLpnTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
             locationId: lpn.locationId,
             locationCode: fromCode,
             batchNo: line.batchNo,
+            ...ownerEventField(ownerId),
           });
           ctx.appendEvent(WMS_EVENT_TYPES.inventoryAdjusted, {
             skuId: line.skuId,
@@ -300,6 +308,7 @@ export function createLpnTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
             locationId: to.locationId,
             locationCode: to.locationCode,
             batchNo: line.batchNo,
+            ...ownerEventField(ownerId),
           });
         }
         appendSerialPlans(ctx, plans);

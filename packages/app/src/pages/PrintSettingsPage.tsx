@@ -51,22 +51,150 @@ const PAGE_STYLE = `
 .print-kind-group:first-child { margin-top: 0; }
 .print-kind-list { display: flex; flex-direction: column; gap: 6px; }
 .print-designer { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.print-designer-bar { min-width: 0; }
+.print-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 8px 10px;
+  background: #fff;
+  border: 1px solid rgba(23, 23, 23, 0.08);
+  border-radius: 8px;
+}
+.print-tool-group { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.print-tool-label { color: #737373; font-size: 12px; }
+.print-tool-sep { width: 1px; align-self: stretch; min-height: 18px; background: rgba(23, 23, 23, 0.12); }
+.print-zoom { min-width: 40px; text-align: center; font-variant-numeric: tabular-nums; font-size: 12px; color: #525252; }
 .print-designer-body {
   display: grid;
-  grid-template-columns: 132px minmax(280px, 1fr) 280px;
+  grid-template-columns: 176px minmax(280px, 1fr) 300px;
   gap: 12px;
   align-items: start;
   min-height: 560px;
 }
-.print-palette { display: flex; flex-direction: column; gap: 6px; }
+.print-palette {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  overflow: auto;
+  max-height: calc(100vh - 220px);
+  padding-right: 2px;
+}
+.print-side-label { margin-top: 8px; color: #737373; font-size: 12px; }
+.print-palette .print-side-label:first-child { margin-top: 0; }
+.print-side-hint { color: #a3a3a3; font-size: 11px; margin: 0 0 4px; }
+.print-tool {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  border: 1px solid transparent;
+  background: transparent;
+  border-radius: 6px;
+  padding: 4px 6px;
+  cursor: grab;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+}
+.print-tool:hover { background: #f4f4f5; }
+.print-tool:active { cursor: grabbing; }
+.print-tool:disabled { opacity: 0.4; cursor: not-allowed; }
+.print-tool-mark {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: 1px solid rgba(23, 23, 23, 0.14);
+  border-radius: 4px;
+  background: #fff;
+  font-size: 11px;
+  color: #525252;
+}
+.print-tool.is-used .print-tool-mark { box-shadow: inset 3px 0 0 #e6b325; }
+.print-tool-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.print-stage { display: flex; flex-direction: column; min-width: 0; gap: 6px; }
 .print-desk {
   overflow: auto;
-  background: #f3f4f6;
+  background: #e4e4e7;
+  border: 1px solid rgba(23, 23, 23, 0.08);
   border-radius: 8px;
-  padding: 24px;
+  padding: 16px;
   min-height: 560px;
-  max-height: calc(100vh - 220px);
+  max-height: calc(100vh - 260px);
+}
+.print-frame { position: relative; }
+.print-frame.is-drop .print-sheet-host { outline: 1px dashed #e6b325; outline-offset: 4px; }
+.print-ruler-corner {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 26px;
+  height: 26px;
+  background: #f4f4f5;
+  border-right: 1px solid rgba(23, 23, 23, 0.14);
+  border-bottom: 1px solid rgba(23, 23, 23, 0.14);
+  z-index: 1;
+}
+.print-ruler {
+  position: absolute;
+  background: #fafafa;
+  color: #737373;
+  font-size: 9px;
+  line-height: 1;
+  user-select: none;
+  overflow: hidden;
+}
+.print-ruler-x { top: 0; height: 26px; border-bottom: 1px solid rgba(23, 23, 23, 0.14); }
+.print-ruler-y { left: 0; width: 26px; border-right: 1px solid rgba(23, 23, 23, 0.14); }
+.print-tick { position: absolute; }
+.print-tick-x { top: 2px; height: 24px; transform: translateX(-50%); }
+.print-tick-x::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 1px;
+  height: 6px;
+  background: rgba(23, 23, 23, 0.35);
+}
+.print-tick-y { left: 0; width: 26px; transform: translateY(-50%); text-align: right; padding-right: 4px; box-sizing: border-box; }
+.print-tick-y::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  top: 50%;
+  width: 6px;
+  height: 1px;
+  background: rgba(23, 23, 23, 0.35);
+}
+.print-sheet-host:focus { outline: none; }
+.print-block { box-shadow: inset 0 0 0 1px rgba(23, 23, 23, 0.2); }
+.print-block:hover { box-shadow: inset 0 0 0 1px rgba(23, 23, 23, 0.45); }
+.print-block.is-selected {
+  z-index: 2;
+  background: rgba(230, 179, 37, 0.14);
+  box-shadow: inset 0 0 0 1.5px #e6b325;
+}
+.print-designer .moveable-line { background: #e6b325 !important; }
+.print-designer .moveable-control {
+  width: 7px !important;
+  height: 7px !important;
+  margin-top: -4px !important;
+  margin-left: -4px !important;
+  border-radius: 0 !important;
+  border: 1px solid #171717 !important;
+  background: #fff !important;
+}
+.print-status {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: #525252;
 }
 .print-props {
   overflow: auto;
@@ -74,7 +202,13 @@ const PAGE_STYLE = `
   display: flex;
   flex-direction: column;
   gap: 12px;
+  padding-right: 2px;
 }
+.print-inspector-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.print-inspector-kicker { color: #737373; font-size: 12px; }
+.print-align { display: flex; flex-wrap: wrap; gap: 4px; }
+.print-geom { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.print-geom-field { display: flex; flex-direction: column; gap: 2px; min-width: 0; color: #737373; font-size: 12px; }
 .print-col-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .print-col-list { display: flex; flex-direction: column; gap: 6px; }
 .print-col {
@@ -86,7 +220,7 @@ const PAGE_STYLE = `
   gap: 6px;
   background: #fafafa;
 }
-.print-col.is-over { border-color: #1677ff; }
+.print-col.is-over { border-color: #e6b325; }
 .print-col-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .print-col-line .ant-input { flex: 1; min-width: 0; }
 .print-actions {
@@ -235,7 +369,7 @@ export default function PrintSettingsPage() {
       <style>{PAGE_STYLE}</style>
       <PageHeader
         title="打印设置"
-        subtitle="在纸上排字段和明细。保存并确认后，入库、出库、拣货才按新版式打。"
+        subtitle="把字段拖到纸上排位置。保存并确认后，入库、出库、拣货才按新版式打。"
       />
       {snapshot.isError ? (
         <Alert type="error" showIcon message="读不到打印设置" />

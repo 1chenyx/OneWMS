@@ -28,6 +28,7 @@ import {
   PieChartOutlined,
   PrinterOutlined,
   ExportOutlined,
+  IdcardOutlined,
   ImportOutlined,
   VerticalAlignTopOutlined,
   ReconciliationOutlined,
@@ -35,6 +36,7 @@ import {
   RobotOutlined,
   SendOutlined,
   SettingOutlined,
+  ShopOutlined,
   SlidersOutlined,
   SwapOutlined,
   TagsOutlined,
@@ -76,7 +78,7 @@ export interface NavCategory {
  * 分组原则：看板 = 只读分析视图（运营/效期，后续报表往这里挂）；作业 = 高频
  * 日常运营（出入库/库存/盘点）；档案 = 基础主数据（SKU，后续供应商/客户/库位
  * 等往这里挂）；智能助手 = AI 的使用与配置（对话/助手/记忆/模型）；系统 = 流程、规则、模块、
- * 对接、打印设置、应用设置。
+ * 对接、模板市场、打印设置、应用设置。
  * 新增功能：页面 key 加进 Page 联合类型 → 往对应大类 items 里加一项 →
  * App.tsx 的 PAGE_COMPONENTS 登记组件。
  */
@@ -109,6 +111,7 @@ export const NAV_CATEGORIES: readonly NavCategory[] = [
       { page: 'outbound', label: '出库单', icon: ExportOutlined, group: '出库' },
       { page: 'release', label: '释放', icon: SendOutlined, moduleId: 'module.release', group: '出库' },
       { page: 'wave', label: '波次', icon: PartitionOutlined, moduleId: 'module.wave', group: '出库' },
+      { page: 'seed', label: '分播', icon: AppstoreOutlined, moduleId: 'module.batchpick', group: '出库' },
       { page: 'pickings', label: '拣货单', icon: ContainerOutlined, moduleId: 'module.picking', group: '出库' },
       { page: 'review', label: '复核', icon: FileDoneOutlined, moduleId: 'module.review', group: '出库' },
       { page: 'pack', label: '打包', icon: InboxOutlined, moduleId: 'module.pack', group: '出库' },
@@ -131,6 +134,7 @@ export const NAV_CATEGORIES: readonly NavCategory[] = [
       { page: 'skus', label: '货品档案', icon: AppstoreOutlined },
       { page: 'locations', label: '库位管理', icon: EnvironmentOutlined },
       { page: 'partners', label: '往来单位', icon: TeamOutlined },
+      { page: 'owners', label: '货主', icon: IdcardOutlined, moduleId: 'module.owner' },
       { page: 'carriers', label: '承运商', icon: TagsOutlined, moduleId: 'module.carrier' },
     ],
   },
@@ -149,12 +153,13 @@ export const NAV_CATEGORIES: readonly NavCategory[] = [
   {
     key: 'sys',
     label: '系统',
-    description: '收发流程、出库与编号规则、打印版式、外部对接、仓库能力与应用设置',
+    description: '收发流程、出库与编号规则、打印版式、仓库模板、外部对接、仓库能力与应用设置',
     icon: ControlOutlined,
     items: [
       { page: 'flows', label: '流程', icon: ApartmentOutlined },
       { page: 'rules', label: '规则', icon: SlidersOutlined },
       { page: 'modules', label: '模块', icon: ClusterOutlined },
+      { page: 'templates', label: '模板市场', icon: ShopOutlined },
       { page: 'integrations', label: '对接', icon: ApiOutlined },
       { page: 'print', label: '打印设置', icon: PrinterOutlined },
       // module.rbac 停用（默认）时整项不出现：单人作业不需要账号，也不该看到账号页
@@ -167,6 +172,14 @@ export const NAV_CATEGORIES: readonly NavCategory[] = [
 /** 页 → 所属大类（找不到时兜底第一个大类，保证 UI 永远可渲染） */
 export function categoryOfPage(page: Page): NavCategory {
   return NAV_CATEGORIES.find((c) => c.items.some((item) => item.page === page)) ?? NAV_CATEGORIES[0];
+}
+
+/**
+ * 左侧栏该亮哪一类。不在浮窗里的页面（使用教程）返回 null，避免误亮看板。
+ * 声明式模块页不走这里，ModuleRail 先问页面清单。
+ */
+export function navCategoryKey(page: Page): CategoryKey | null {
+  return NAV_CATEGORIES.find((c) => c.items.some((item) => item.page === page))?.key ?? null;
 }
 
 /** 某个大类下登记的内置功能项（不含声明式模块页——那些由 useUiPages 追加） */
@@ -224,6 +237,7 @@ const NAV_ICONS: Record<string, NavIcon> = {
   FieldTimeOutlined,
   FileDoneOutlined,
   GoldOutlined,
+  IdcardOutlined,
   TableOutlined,
   ImportOutlined,
   InboxOutlined,
@@ -237,6 +251,7 @@ const NAV_ICONS: Record<string, NavIcon> = {
   RobotOutlined,
   SendOutlined,
   SettingOutlined,
+  ShopOutlined,
   SlidersOutlined,
   SwapOutlined,
   TagsOutlined,

@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { App as AntApp, ConfigProvider } from 'antd';
 import StocktakePage from '../src/pages/StocktakePage';
-import type { StocktakeDetail } from '../src/api/client';
+import { api, type StocktakeDetail } from '../src/api/client';
 
 /**
  * 盘点明细的箱码交互（与开单、库存查询共用 lib/scan）：
@@ -71,6 +71,7 @@ vi.mock('../src/api/hooks', () => ({
   useCloseStocktake: () => ({ mutateAsync: closeMock, isPending: false }),
   useCancelStocktake: () => ({ mutateAsync: cancelMock, isPending: false }),
   useCreateStocktake: () => ({ mutateAsync: createMock, isPending: false }),
+  useGs1Bind: () => ({ mutate: vi.fn(), isPending: false }),
   useLocations: () => ({ isLoading: false, data: [] }),
   useNextNumber: () => ({ isLoading: false, data: undefined }),
 }));
@@ -88,8 +89,11 @@ const qtyInput = (skuCode: string) =>
 
 describe('StocktakePage：明细的箱码定位与按箱录入', () => {
   beforeEach(() => {
+    vi.restoreAllMocks();
     countMock.mockReset();
     countMock.mockResolvedValue(detail);
+    // 箱码和编码不是 GS1。解析返回 plain 后，页面仍按箱码去对。
+    vi.spyOn(api, 'gs1Parse').mockResolvedValue({ ok: true, kind: 'plain' });
     cleanup();
     document.body.innerHTML = '';
   });
@@ -102,7 +106,7 @@ describe('StocktakePage：明细的箱码定位与按箱录入', () => {
     const modal = await screen.findByRole('dialog');
 
     // 扫箱码：定位 + 提示认出的是箱；螺丝行被过滤掉，但箱码本身不产生任何提交
-    await user.type(within(modal).getByPlaceholderText(/扫码定位/), '690BOX{enter}');
+    await user.type(within(modal).getByPlaceholderText(/定位到这一行/), '690BOX{enter}');
     expect(await screen.findByText(/识别到箱码：C-3/)).toBeInTheDocument();
     expect(within(modal).getByText('只显示 C-3')).toBeInTheDocument();
     expect(within(modal).queryByText('螺丝')).not.toBeInTheDocument();
@@ -131,7 +135,7 @@ describe('StocktakePage：明细的箱码定位与按箱录入', () => {
     await user.click(screen.getByRole('button', { name: '明细' }));
     const modal = await screen.findByRole('dialog');
 
-    await user.type(within(modal).getByPlaceholderText(/扫码定位/), 'A-1{enter}');
+    await user.type(within(modal).getByPlaceholderText(/定位到这一行/), 'A-1{enter}');
     expect(await within(modal).findByText('只显示 A-1')).toBeInTheDocument();
     expect(screen.queryByText(/识别到箱码/)).not.toBeInTheDocument();
 

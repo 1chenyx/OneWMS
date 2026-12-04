@@ -1534,6 +1534,53 @@ describe('波次端点', () => {
   });
 });
 
+describe('分播端点', () => {
+  it('按勾选顺序分格口，开始分播生成一张拣货单', async () => {
+    const app = setup();
+    await post(app, '/api/skus', { skuCode: 'A-1', name: '螺丝' });
+    await post(app, '/api/locations', { locationCode: 'A-01', name: '一号架' });
+    await post(app, '/api/inventory/adjust', { skuCode: 'A-1', delta: 20, locationCode: 'A-01' });
+    await post(app, '/api/orders', {
+      direction: 'out',
+      orderNo: 'OUT-2',
+      lines: [{ skuCode: 'A-1', quantity: 6, locationCode: 'A-01' }],
+    });
+    await post(app, '/api/orders', {
+      direction: 'out',
+      orderNo: 'OUT-1',
+      lines: [{ skuCode: 'A-1', quantity: 4, locationCode: 'A-01' }],
+    });
+
+    const empty = await post(app, '/api/batches', { orderNos: [] });
+    expect(empty.status).toBe(400);
+    expect(((await empty.json()) as { code: string }).code).toBe('WMS_BATCH_NO_ORDERS');
+
+    const created = await post(app, '/api/batches', { orderNos: ['OUT-2', 'OUT-1'] });
+    expect(created.status).toBe(201);
+    const body = (await created.json()) as { batchNo: string; bins: { binNo: number; orderNo: string }[] };
+    expect(body.batchNo).toMatch(/^SD-/);
+    expect(body.bins).toEqual([
+      { binNo: 1, orderNo: 'OUT-2' },
+      { binNo: 2, orderNo: 'OUT-1' },
+    ]);
+
+    const detail = (await (await app.request(`/api/batches/${body.batchNo}`)).json()) as {
+      walk: { orders: { binNo: number; orderNo: string }[] }[];
+    };
+    expect(detail.walk[0]!.orders.map((part) => part.orderNo)).toEqual(['OUT-2', 'OUT-1']);
+
+    const missing = await app.request('/api/batches/NO-BATCH');
+    expect(missing.status).toBe(400);
+    expect(((await missing.json()) as { code: string }).code).toBe('WMS_BATCH_NOT_FOUND');
+
+    const released = await post(app, `/api/batches/${body.batchNo}/pick`, {});
+    expect(released.status).toBe(200);
+    expect(((await released.json()) as { pickingNo: string }).pickingNo).toMatch(/^PK-/);
+    const orders = (await (await app.request('/api/orders?direction=out')).json()) as { state: string }[];
+    expect(orders.every((order) => order.state === 'picking')).toBe(true);
+  });
+});
+
 describe('调拨端点', () => {
   it('发货扣源库位，收货加目标库位；新建的单可以取消', async () => {
     const app = setup();

@@ -1,4 +1,5 @@
 import type { ParameterProperty, ParameterSchema } from '@one/core';
+import { TASKS_PARALLEL_ID, parallelToolMeta } from './task-parallel.js';
 import type { AgentMessage, AgentToolMeta } from './types.js';
 
 /**
@@ -148,6 +149,8 @@ export function presentCatalog(
   domain: readonly AgentToolMeta[],
   expanded: ReadonlySet<string>,
   session: readonly AgentToolMeta[] = [],
+  /** 子任务关掉，避免小任务的清单里再出现 tasks.parallel */
+  parallel = true,
 ): AgentToolMeta[] {
   const defer = domain.length > TOOL_CATALOG_DEFER_AT;
   const out: AgentToolMeta[] = [];
@@ -161,6 +164,7 @@ export function presentCatalog(
   }
   out.push(...session);
   if (domain.length > 0) out.push(buildLoadTool(domain, defer));
+  if (parallel && domain.length > 0) out.push(parallelToolMeta());
   return out;
 }
 
@@ -284,7 +288,9 @@ export function catalogBlock(
   expanded: ReadonlySet<string>,
   sessionIds?: ReadonlySet<string>,
 ): { error: string } | undefined {
-  if (toolId === TOOLS_LOAD_ID || toolId === 'ui.ask' || sessionIds?.has(toolId)) return undefined;
+  if (toolId === TOOLS_LOAD_ID || toolId === TASKS_PARALLEL_ID || toolId === 'ui.ask' || sessionIds?.has(toolId)) {
+    return undefined;
+  }
   if (!domain.some((t) => t.id === toolId)) {
     return { error: `工具 ${toolId} 不在该助手的授权范围内` };
   }

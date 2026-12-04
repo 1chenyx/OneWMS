@@ -6,7 +6,14 @@ import {
   toolGroup,
   touchLoadedGroup,
 } from './tool-catalog.js';
-import { frameForModel, type ContextLength } from './model-history.js';
+import { frameForModel, toolResultLine, type ContextLength } from './model-history.js';
+import {
+  CHILD_TASK_NOTE,
+  TASKS_PARALLEL_ID,
+  TASK_CHILD_MAX_STEPS,
+  parseParallelTasks,
+  type ParallelTask,
+} from './task-parallel.js';
 import type {
   AgentMessage,
   AgentToolMeta,
@@ -29,6 +36,7 @@ import type {
  *    但中间只要有过一次成功的写操作，缓存就清空——世界变了，旧错误可能不再
  *    成立（例：上架被质检拦截 → 推进到已质检 → 同参数重试上架应真正执行）。
  *  - 同一步里相邻的读工具一起执行；写、ui.ask、目录结算仍按出现顺序。
+ *  - tasks.parallel 把互不依赖的多步小任务各自跑一个短循环，同时进行。
  */
 export class AgentStepLimitError extends Error {
   constructor(readonly maxSteps: number) {
@@ -68,6 +76,8 @@ export interface RunAgentDeps {
   invoke: (toolId: string, args: Record<string, unknown>, callId?: string) => Promise<unknown>;
   /** 编排步数上限，默认 20 */
   maxSteps?: number;
+  /** 用户停止或连接断开。当前这次模型调用会被取消 */
+  signal?: AbortSignal;
   /**
    * 工具目录（createAgentFromDef 开启）。常驻瘦 schema。tools.load 的说明
    * 放进这一步的任务框，用过就不再带。已加载的组只在这一轮用户消息里留在
@@ -79,6 +89,13 @@ export interface RunAgentDeps {
    * ui.ask 即使不在此列也会被当作会话工具。
    */
   sessionToolIds?: readonly string[];
+  /**
+   * 子任务里关掉，避免小任务再拆小任务。缺省开启。
+   * 关掉时模型若仍调用 tasks.parallel，直接回错误，不再往下拆。
+   */
+  allowParallel?: boolean;
+  /** 父任务已经加载的工具组。抄一份给子任务，免得同一组说明再加载一遍 */
+  initialExpanded?: readonly string[];
 }
 
 /**
@@ -93,15 +110,17 @@ export async function runAgent(userText: string, deps: RunAgentDeps): Promise<Ag
   const invocations: AgentInvocation[] = [];
   const failures = new Map<string, string>();
   let steps = 0;
-  const catalog = startCatalog(tools, deps.catalog === true, deps.sessionToolIds);
+  const catalog = startCatalog(tools, deps.catalog === true, deps.sessionToolIds, deps.allowParallel !== false, deps.initialExpanded);
 
   for (;;) {
+    if (deps.signal?.aborted) return { text: '', steps, messages, invocations };
     if (++steps > maxSteps) throw new AgentStepLimitError(maxSteps);
 
     const res = await provider.completeTurn({
       system,
       messages: frameForModel(messages),
       tools: toolsForTurn(catalog, tools),
+      signal: deps.signal,
     });
 
     // 终态：模型不再调用工具 → 本轮文本即最终回复
@@ -112,7 +131,19 @@ export async function runAgent(userText: string, deps: RunAgentDeps): Promise<Ag
     // 旁白留在会话记录里，界面气泡读它。下一跳模型只看任务框，不重放这段旁白。
     messages.push({ role: 'tool-calls', text: res.text || undefined, calls: res.toolCalls });
 
-    const exec = executeCalls(res.toolCalls, { tools, invoke, catalog, failures, invocations, emit: false });
+    const exec = executeCalls(res.toolCalls, {
+      tools,
+      invoke,
+      catalog,
+      failures,
+      invocations,
+      emit: false,
+      provider,
+      system,
+      signal: deps.signal,
+      allowParallel: deps.allowParallel !== false,
+      sessionToolIds: deps.sessionToolIds,
+    });
     let results: ToolCallResult[] = [];
     for (;;) {
       const step = await exec.next();
@@ -180,7 +211,10 @@ export async function* streamAgent(
   const failures = new Map<string, string>();
   let steps = 0;
   let usage: LlmUsage | undefined;
-  const catalog = startCatalog(tools, deps.catalog === true, deps.sessionToolIds);
+  const catalog = startCatalog(tools, deps.catalog === true, deps.sessionToolIds, deps.allowParallel !== false, deps.initialExpanded);
+  const noteUsage = (next: LlmUsage) => {
+    usage = addUsage(usage, next);
+  };
 
   for (;;) {
     if (deps.signal?.aborted) return { text: '', steps, messages };
@@ -213,7 +247,19 @@ export async function* streamAgent(
 
     messages.push({ role: 'tool-calls', text: res.text || undefined, calls: res.toolCalls });
 
-    const exec = executeCalls(res.toolCalls, { tools, invoke, catalog, failures, emit: true });
+    const exec = executeCalls(res.toolCalls, {
+      tools,
+      invoke,
+      catalog,
+      failures,
+      emit: true,
+      provider,
+      system,
+      signal: deps.signal,
+      allowParallel: deps.allowParallel !== false,
+      sessionToolIds: deps.sessionToolIds,
+      addUsage: noteUsage,
+    });
     let reply: AskReply | undefined;
     let results: ToolCallResult[] = [];
     for (;;) {
@@ -235,6 +281,7 @@ interface CatalogRuntime {
   session: AgentToolMeta[];
   sessionIds: Set<string>;
   expanded: Set<string>;
+  parallel: boolean;
 }
 
 /** 从本轮工具里拆出业务工具与会话壳。目录关闭时返回 undefined */
@@ -242,6 +289,8 @@ function startCatalog(
   tools: AgentToolMeta[],
   enabled: boolean,
   sessionToolIds: readonly string[] = [],
+  parallel = true,
+  initialExpanded?: readonly string[],
 ): CatalogRuntime | undefined {
   if (!enabled) return undefined;
   const sessionIds = new Set(['ui.ask', ...sessionToolIds]);
@@ -250,13 +299,15 @@ function startCatalog(
     session: tools.filter((t) => sessionIds.has(t.id)),
     sessionIds,
     // 不从历史恢复。上一轮加载过的瘦 schema 不再占每一跳的工具清单。
-    expanded: new Set(),
+    // 子任务拿到父任务此刻已经加载的组，自己再加载的组不写回父任务。
+    expanded: new Set(initialExpanded ?? []),
+    parallel,
   };
 }
 
 function toolsForTurn(catalog: CatalogRuntime | undefined, fallback: AgentToolMeta[]): AgentToolMeta[] {
   if (!catalog) return fallback;
-  return presentCatalog(catalog.domain, catalog.expanded, catalog.session);
+  return presentCatalog(catalog.domain, catalog.expanded, catalog.session, catalog.parallel);
 }
 
 /**
@@ -291,6 +342,12 @@ interface ExecCtx {
   invocations?: AgentInvocation[];
   /** 流式路径才向调用方 yield 事件，并挂起 ui.ask */
   emit: boolean;
+  provider: LlmProvider;
+  system: string;
+  signal?: AbortSignal;
+  allowParallel: boolean;
+  sessionToolIds?: readonly string[];
+  addUsage?: (usage: LlmUsage) => void;
 }
 
 /**
@@ -312,6 +369,53 @@ async function* executeCalls(
       const payload = isAskReply(reply) ? reply : { declined: true };
       results.push({ callId: call.callId, toolId: call.toolId, ok: true, payload });
       yield { type: 'tool-result', callId: call.callId, toolId: call.toolId, ok: true, payload };
+      index += 1;
+      continue;
+    }
+    if (call.toolId === TASKS_PARALLEL_ID) {
+      if (ctx.emit) {
+        yield { type: 'tool-call', callId: call.callId, toolId: call.toolId, args: call.args };
+      }
+      const queue: ExecEvent[] = [];
+      let wake: (() => void) | undefined;
+      let stopped = false;
+      const pending = settleParallel(call, ctx, (event) => {
+        if (!ctx.emit) return;
+        queue.push(event);
+        const resume = wake;
+        wake = undefined;
+        resume?.();
+      }).then((result) => {
+        stopped = true;
+        const resume = wake;
+        wake = undefined;
+        resume?.();
+        return result;
+      });
+      if (ctx.emit) {
+        for (;;) {
+          if (queue.length > 0) {
+            yield queue.shift()!;
+            continue;
+          }
+          if (stopped) break;
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+          });
+        }
+      }
+      const result = await pending;
+      ctx.invocations?.push({ toolId: call.toolId, args: call.args, ok: result.ok, payload: result.payload });
+      results.push(result);
+      if (ctx.emit) {
+        yield {
+          type: 'tool-result',
+          callId: result.callId,
+          toolId: result.toolId,
+          ok: result.ok,
+          payload: result.payload,
+        };
+      }
       index += 1;
       continue;
     }
@@ -383,9 +487,100 @@ async function* executeCalls(
   return results;
 }
 
-/** 会进工具总线的读。ui.ask、tools.load、写，以及目录直接拦下的调用都不并进这一批。 */
+interface TaskSummary {
+  id: string;
+  ok: boolean;
+  text?: string;
+  done?: string[];
+  error?: string;
+}
+
+/** 父任务的一次 tasks.parallel。每件小任务各跑一个短循环，同时开始。 */
+async function settleParallel(
+  call: ToolCallRequest,
+  ctx: ExecCtx,
+  onEvent: (event: ExecEvent) => void,
+): Promise<ToolCallResult> {
+  if (!ctx.allowParallel) {
+    return {
+      callId: call.callId,
+      toolId: call.toolId,
+      ok: false,
+      payload: { error: '子任务不能再拆。把这一件直接做完。' },
+    };
+  }
+  const parsed = parseParallelTasks(call.args);
+  if (!parsed.ok) {
+    return { callId: call.callId, toolId: call.toolId, ok: false, payload: { error: parsed.error } };
+  }
+  const summaries = await Promise.all(parsed.tasks.map((task) => runChild(task, ctx, onEvent)));
+  return {
+    callId: call.callId,
+    toolId: call.toolId,
+    ok: summaries.some((item) => item.ok),
+    payload: { tasks: summaries },
+  };
+}
+
+async function runChild(
+  task: ParallelTask,
+  ctx: ExecCtx,
+  onEvent: (event: ExecEvent) => void,
+): Promise<TaskSummary> {
+  if (ctx.signal?.aborted) return { id: task.id, ok: false, error: '已停止' };
+  try {
+    const child = streamAgent(`${task.request}\n\n${CHILD_TASK_NOTE}`, {
+      provider: ctx.provider,
+      system: ctx.system,
+      tools: ctx.tools.filter((tool) => tool.id !== 'ui.ask'),
+      invoke: (toolId, args, callId) => ctx.invoke(toolId, args, callId ? `${task.id}:${callId}` : undefined),
+      maxSteps: TASK_CHILD_MAX_STEPS,
+      catalog: ctx.catalog !== undefined,
+      sessionToolIds: (ctx.sessionToolIds ?? []).filter((id) => id !== 'ui.ask'),
+      allowParallel: false,
+      initialExpanded: ctx.catalog ? [...ctx.catalog.expanded] : undefined,
+      signal: ctx.signal,
+    });
+    let result: AgentTurnResult | undefined;
+    for (;;) {
+      const step = await child.next();
+      if (step.done) {
+        result = step.value;
+        break;
+      }
+      if (step.value.type === 'turn-done') {
+        if (step.value.usage) ctx.addUsage?.(step.value.usage);
+        continue;
+      }
+      if (step.value.type === 'text-delta' || step.value.type === 'ask') continue;
+      onEvent({ ...step.value, callId: `${task.id}:${step.value.callId}` });
+    }
+    if (ctx.signal?.aborted) return { id: task.id, ok: false, error: '已停止' };
+    const text = result?.text.trim() ?? '';
+    const done = childDone(result?.messages ?? []);
+    if (!text && done.length === 0) return { id: task.id, ok: false, error: '没有结果' };
+    return { id: task.id, ok: true, ...(text ? { text } : {}), ...(done.length > 0 ? { done } : {}) };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { id: task.id, ok: false, error: message };
+  }
+}
+
+function childDone(messages: readonly AgentMessage[]): string[] {
+  const lines: string[] = [];
+  for (const message of messages) {
+    if (message.role !== 'tool-results') continue;
+    for (const result of message.results) {
+      if (result.toolId === TOOLS_LOAD_ID || result.toolId === TASKS_PARALLEL_ID) continue;
+      lines.push(toolResultLine(result));
+    }
+  }
+  return lines;
+}
+
+/** 会进工具总线的读。ui.ask、tools.load、tasks.parallel、写，以及目录直接拦下的调用都不并进这一批。 */
 function isParallelRead(call: ToolCallRequest, ctx: ExecCtx): boolean {
-  if (call.toolId === 'ui.ask' || call.toolId === TOOLS_LOAD_ID) return false;
+  if (call.toolId === 'ui.ask' || call.toolId === TOOLS_LOAD_ID || call.toolId === TASKS_PARALLEL_ID) return false;
   if (ctx.catalog && catalogBlock(call.toolId, ctx.catalog.domain, ctx.catalog.expanded, ctx.catalog.sessionIds)) {
     return false;
   }

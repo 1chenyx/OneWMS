@@ -393,6 +393,54 @@ export function useCancelWave() {
   });
 }
 
+function useInvalidateBatches() {
+  const qc = useQueryClient();
+  return () => {
+    void qc.invalidateQueries({ queryKey: ['batches'] });
+    void qc.invalidateQueries({ queryKey: ['orders'] });
+    void qc.invalidateQueries({ queryKey: ['pickings'] });
+    void qc.invalidateQueries({ queryKey: ['inventory'] });
+    void qc.invalidateQueries({ queryKey: ['dashboard'] });
+    void qc.invalidateQueries({ queryKey: ['numbering'] });
+  };
+}
+
+export function useBatches() {
+  return useQuery({ queryKey: ['batches'], queryFn: () => api.batches() });
+}
+
+export function useBatch(batchNo: string | null) {
+  return useQuery({
+    queryKey: ['batches', batchNo],
+    queryFn: () => api.batch(batchNo!),
+    enabled: Boolean(batchNo),
+  });
+}
+
+export function useCreateBatch() {
+  const invalidate = useInvalidateBatches();
+  return useMutation({
+    mutationFn: api.createBatch,
+    onSuccess: invalidate,
+  });
+}
+
+export function usePickBatch() {
+  const invalidate = useInvalidateBatches();
+  return useMutation({
+    mutationFn: (batchNo: string) => api.pickBatch(batchNo),
+    onSuccess: invalidate,
+  });
+}
+
+export function useCancelBatch() {
+  const invalidate = useInvalidateBatches();
+  return useMutation({
+    mutationFn: (batchNo: string) => api.cancelBatch(batchNo),
+    onSuccess: invalidate,
+  });
+}
+
 // ── 运营看板（M21）：五维度独立 queryKey（['dashboard', 维度]），写操作
 // 失效时 invalidateQueries({ queryKey: ['dashboard'] }) 前缀匹配全失效 ──
 
@@ -596,6 +644,14 @@ export function useTransitionOrder() {
   });
 }
 
+export function usePutawayPlan(orderNo: string | null) {
+  return useQuery({
+    queryKey: ['putaway-plan', orderNo],
+    queryFn: () => api.putawayPlan(orderNo!),
+    enabled: Boolean(orderNo),
+  });
+}
+
 export function usePutawayOrder() {
   const qc = useQueryClient();
   return useMutation({
@@ -619,18 +675,20 @@ export function useInventory(): ReturnType<typeof useQuery<InventoryRow[]>>;
 export function useInventory(query: {
   q?: string;
   lowOnly?: boolean;
+  ownerCode?: string;
   limit: number;
   offset: number;
 }): ReturnType<typeof useQuery<InventoryListPage>>;
 export function useInventory(query?: {
   q?: string;
   lowOnly?: boolean;
+  ownerCode?: string;
   limit: number;
   offset: number;
 }): ReturnType<typeof useQuery<InventoryRow[]>> | ReturnType<typeof useQuery<InventoryListPage>> {
   return useQuery({
     queryKey: query
-      ? ['inventory', query.q ?? '', query.lowOnly ? 'low' : 'all', query.limit, query.offset]
+      ? ['inventory', query.q ?? '', query.lowOnly ? 'low' : 'all', query.ownerCode ?? '', query.limit, query.offset]
       : ['inventory'],
     queryFn: async (): Promise<InventoryRow[] | InventoryListPage> =>
       query ? api.inventory(query) : api.inventory(),
@@ -650,6 +708,7 @@ export function useInventorySlices(
     batchNo?: string;
     warehouseCode?: string;
     unassigned?: boolean;
+    ownerCode?: string;
     limit: number;
     offset: number;
   } | null,
@@ -668,6 +727,58 @@ export function useWarehouses(enabled = true) {
     queryKey: ['warehouses'],
     queryFn: () => api.warehouses(),
     enabled,
+  });
+}
+
+/** 货主档案。模块关闭时不要请求。 */
+export function useOwners(enabled = true) {
+  return useQuery({
+    queryKey: ['owners'],
+    queryFn: () => api.owners(),
+    enabled,
+  });
+}
+
+export function useCreateOwner() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: api.createOwner,
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['owners'] });
+    },
+  });
+}
+
+export function useUpdateOwner() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (params: { ownerCode: string; body: Parameters<typeof api.updateOwner>[1] }) =>
+      api.updateOwner(params.ownerCode, params.body),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['owners'] });
+    },
+  });
+}
+
+export function useArchiveOwner() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (params: { ownerCode: string; archived?: boolean }) =>
+      api.archiveOwner(params.ownerCode, params.archived),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['owners'] });
+    },
+  });
+}
+
+export function useAssignOwner() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: api.assignOwner,
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['owners'] });
+      void qc.invalidateQueries({ queryKey: ['inventory'] });
+    },
   });
 }
 
@@ -1528,6 +1639,45 @@ export function useIntegrationCodes(connectorId: string | null) {
       const rows = (done.result as { rows: unknown }).rows;
       if (!Array.isArray(rows)) throw new Error('编码清单没有返回');
       return { rows: rows as IntegrationCodeRow[] };
+    },
+  });
+}
+
+/** 模板目录。平台模式要先登录。局域网直接读本机自带的模板。 */
+export function useTemplates(enabled: boolean) {
+  return useQuery({
+    queryKey: ['templates'],
+    queryFn: () => api.templates(),
+    enabled,
+  });
+}
+
+/** 一份模板的正文。没选中时不请求。 */
+export function useTemplate(id: string | null) {
+  return useQuery({
+    queryKey: ['template', id],
+    queryFn: () => api.template(id!),
+    enabled: id !== null && id !== '',
+  });
+}
+
+/**
+ * 现有仓库、库区、库位编码，用来判断模板还能不能新建。
+ * 多仓或库区关着时对应清单接口会拒绝，那时当成还没有。
+ */
+export function useTemplateOccupancy(enabled: boolean, warehouseOn: boolean, zoneOn: boolean) {
+  return useQuery({
+    queryKey: ['template-occupancy', warehouseOn, zoneOn],
+    enabled,
+    queryFn: async () => {
+      const locations = await api.locations();
+      const warehouses = warehouseOn ? await api.warehouses() : [];
+      const zones = zoneOn ? await api.zones() : [];
+      return {
+        warehouseCodes: warehouses.map((row) => row.warehouseCode),
+        zoneCodes: zones.map((row) => row.zoneCode),
+        locationCodes: locations.map((row) => row.locationCode),
+      };
     },
   });
 }

@@ -21,6 +21,7 @@ import {
   resolveBatch,
   resolveLocation,
 } from '../state/inventory-policy.js';
+import { ownerEventField, ownerIdOf, resolveWriteOwner } from '../state/owner-policy.js';
 import { bucketReservationNotice } from '../state/reservation.js';
 import { allocateCode } from '../numbering/allocate.js';
 import { assertStocktakeLines } from '../state/serial-policy.js';
@@ -89,6 +90,7 @@ export function createStocktakeTools(resolveWorkspace: WorkspaceResolver): ToolD
     locationCode?: string;
     batchNo?: string;
     countedQty: number;
+    ownerCode?: string;
   }> = {
     id: 'wms.stocktake.count',
     label: '录入盘点实盘数',
@@ -103,6 +105,7 @@ export function createStocktakeTools(resolveWorkspace: WorkspaceResolver): ToolD
         locationCode: { type: 'string', description: '库位编码（可选，缺省 DEFAULT）' },
         batchNo: { type: 'string', description: '批次号（可选，缺省虚拟批次 DEFAULT）' },
         countedQty: { type: 'number', minimum: 0, description: '实盘数量（≥0，支持 3 位小数）' },
+        ownerCode: { type: 'string', description: '货主编码（module.owner 启用时必填）' },
       },
       required: ['stocktakeNo', 'skuCode', 'countedQty'],
     },
@@ -117,6 +120,7 @@ export function createStocktakeTools(resolveWorkspace: WorkspaceResolver): ToolD
       if (!sku) throw new SkuNotFoundError(params.skuCode);
       const loc = resolveLocation(ws, params.locationCode);
       const batch = resolveBatch(params.batchNo, undefined); // 盘点不带效期（批次属性已在入库登记）
+      const ownerId = resolveWriteOwner(ws, params.ownerCode);
       if (st.locationIds && !st.locationIds.includes(loc.locationId)) {
         throw new StocktakeScopeViolationError(params.stocktakeNo, loc.locationCode);
       }
@@ -129,13 +133,17 @@ export function createStocktakeTools(resolveWorkspace: WorkspaceResolver): ToolD
         locationCode: loc.locationCode,
         batchNo: batch.batchNo,
         countedQty,
+        ...ownerEventField(ownerId),
       });
       ws.sync();
       const line = ws.stocktakes
         .lines(st.id)
         .find(
           (l) =>
-            l.skuId === sku.id && l.locationId === loc.locationId && l.batchNo === batch.batchNo,
+            l.skuId === sku.id &&
+            l.locationId === loc.locationId &&
+            l.batchNo === batch.batchNo &&
+            ownerIdOf(l.ownerId) === ownerId,
         );
       return {
         stocktakeNo: st.stocktakeNo,
@@ -144,7 +152,7 @@ export function createStocktakeTools(resolveWorkspace: WorkspaceResolver): ToolD
         batchNo: batch.batchNo,
         countedQty,
         expectedQty: line?.expectedQty ?? 0,
-        bookQty: ws.inventory.quantityOf(sku.id, loc.locationId, batch.batchNo),
+        bookQty: ws.inventory.quantityOf(sku.id, loc.locationId, batch.batchNo, ownerId),
       };
     },
   };
@@ -208,6 +216,7 @@ export function createStocktakeTools(resolveWorkspace: WorkspaceResolver): ToolD
             locationId: d.line.locationId,
             locationCode: d.locationCode,
             batchNo: d.line.batchNo,
+            ...ownerEventField(d.line.ownerId),
           });
         }
       });

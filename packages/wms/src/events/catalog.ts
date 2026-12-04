@@ -40,6 +40,9 @@ export const WMS_EVENT_TYPES = {
   lpnPacked: 'wms.lpn.packed',
   partnerCreated: 'wms.partner.created',
   partnerUpdated: 'wms.partner.updated',
+  ownerCreated: 'wms.owner.created',
+  ownerUpdated: 'wms.owner.updated',
+  ownerArchived: 'wms.owner.archived',
   orderCreated: 'wms.order.created',
   orderRevised: 'wms.order.revised',
   orderStateChanged: 'wms.order.state_changed',
@@ -58,6 +61,8 @@ export const WMS_EVENT_TYPES = {
   pickingStateChanged: 'wms.picking.state_changed',
   waveCreated: 'wms.wave.created',
   waveStateChanged: 'wms.wave.state_changed',
+  batchCreated: 'wms.batchpick.created',
+  batchStateChanged: 'wms.batchpick.state_changed',
   transferCreated: 'wms.transfer.created',
   transferStateChanged: 'wms.transfer.state_changed',
   scrapCreated: 'wms.scrap.created',
@@ -90,6 +95,9 @@ export const DEFAULT_LOCATION_ID = 'DEFAULT';
  *  - 放在 catalog（领域词汇表同源），migrations DDL 插值引用——单一来源。
  */
 export const DEFAULT_BATCH_NO = 'DEFAULT';
+
+/** 未归属货主。多货主关着时全部库存落在这一桶；老事件不带 ownerId 也归这里。 */
+export const UNASSIGNED_OWNER_ID = '';
 
 // ── payload 结构 ──────────────────────────────────────────────
 
@@ -167,6 +175,8 @@ export interface SkuCreatedPayload {
   readonly costPrice?: number;
   /** 标准售价（module.price），按基本单位。缺省 = 不标价 */
   readonly salePrice?: number;
+  /** 固定上架库位。定向上架的「固定库位」规则用它。缺省 = 没设 */
+  readonly putawayLocationId?: string;
   /**
    * 所属商品（多规格，可选）：挂上后本 SKU 是该商品的一个规格组合；缺省 = 独立商品
    * （不挂 SPU，兼容存量）。productId 必须是同库已存在的 wms_product.id（工具层守卫）。
@@ -208,6 +218,8 @@ export interface SkuUpdatedPayload {
   readonly costPrice?: number | null;
   /** 标准售价。缺省 = 不改。null = 清空。只有 module.price 启用时工具才会写。 */
   readonly salePrice?: number | null;
+  /** 固定上架库位。缺省 = 不改。null = 清空。 */
+  readonly putawayLocationId?: string | null;
   /**
    * 档案状态（A2 软停用）：active = 启用（缺省）；archived = 已停用。
    * 只由 wms.sku.archive / wms.sku.unarchive 两个专用工具写入（不开放给通用 update）——
@@ -463,6 +475,27 @@ export interface PartnerCreatedPayload {
   readonly extData?: Record<string, unknown>;
 }
 
+export interface OwnerCreatedPayload {
+  readonly ownerId: string;
+  readonly ownerCode: string;
+  readonly name: string;
+  readonly note?: string;
+}
+
+export interface OwnerUpdatedPayload {
+  readonly ownerId: string;
+  readonly ownerCode: string;
+  readonly name?: string;
+  /** null = 清空备注 */
+  readonly note?: string | null;
+}
+
+export interface OwnerArchivedPayload {
+  readonly ownerId: string;
+  readonly ownerCode: string;
+  readonly status: 'active' | 'archived';
+}
+
 export interface PartnerUpdatedPayload {
   readonly partnerId: string;
   readonly partnerCode: string;
@@ -526,6 +559,8 @@ export interface OrderCreatedPayload {
   readonly locationConstraint?: 'prefer' | 'lock';
   /** 释放优先级 1-9，数字越小越先放。缺省 = 没写（查询时按 5）。 */
   readonly priority?: number;
+  /** 货主 id（module.owner）。缺省 = 未归属。 */
+  readonly ownerId?: string;
   readonly lines: readonly OrderLinePayload[];
   readonly note?: string;
 }
@@ -596,6 +631,8 @@ export interface InventoryAdjustedPayload {
   readonly batchExpiryDate?: string;
   readonly orderId?: string;
   readonly orderNo?: string;
+  /** 货主 id（module.owner）。缺省 = 未归属，投影层兜底。 */
+  readonly ownerId?: string;
 }
 
 // ── 冻结（M19）payload ─────────────────────────────────────────
@@ -613,6 +650,8 @@ export interface InventoryHeldPayload {
   readonly skuCode: string;
   readonly quantity: number;
   readonly reason: string;
+  /** 货主 id。缺省 = 未归属。冻结只挡住这个货主的可用量。 */
+  readonly ownerId?: string;
 }
 
 /**
@@ -641,6 +680,8 @@ export interface InventoryReservedPayload {
   readonly locationCode: string;
   readonly batchNo: string;
   readonly quantity: number;
+  /** 货主 id。缺省 = 未归属。占用只挡住这个货主的这一桶。 */
+  readonly ownerId?: string;
 }
 
 /** 拣货占用释放：发货或取消时按 reservationId 删掉活动行。数量留在事件里供审计。 */
@@ -684,6 +725,8 @@ export interface StocktakeCountedPayload {
   readonly locationCode: string;
   readonly batchNo: string;
   readonly countedQty: number;
+  /** 货主 id。缺省 = 未归属。同库位同批次的不同货主各记一行。 */
+  readonly ownerId?: string;
 }
 
 /**
@@ -803,6 +846,35 @@ export interface WaveStateChangedPayload {
   readonly pickingNo?: string;
 }
 
+// ── 分播（batchpick，播种格口）payload ─────────────────────────
+
+export interface BatchOrderPayload {
+  readonly orderId: string;
+  readonly orderNo: string;
+  /** 格口从 1 起，按勾选顺序。一张单一个格口。 */
+  readonly binNo: number;
+}
+
+/**
+ * 分播批次诞生：多张已创建或已释放的出库单收进同一批，并分好格口。
+ * 每张单另写 order.state_changed 到 batched。组批不动库存。
+ */
+export interface BatchCreatedPayload {
+  readonly batchId: string;
+  readonly batchNo: string;
+  readonly orders: readonly BatchOrderPayload[];
+  readonly note?: string;
+}
+
+/** open → picking（带上生成的拣货单号）或 canceled。 */
+export interface BatchStateChangedPayload {
+  readonly batchId: string;
+  readonly batchNo: string;
+  readonly from: string;
+  readonly to: string;
+  readonly pickingNo?: string;
+}
+
 // ── 调拨（transfer）payload ─────────────────────────
 
 /** 调拨单行：一行 = SKU + 源库位 + 目标库位 + 批次 + 数量（源目标可属不同仓库） */
@@ -835,6 +907,8 @@ export interface TransferCreatedPayload {
   readonly toWarehouseId: string | null;
   readonly lines: readonly TransferLinePayload[];
   readonly note?: string;
+  /** 货主 id。缺省 = 未归属。发货和收货都记在这个货主名下。 */
+  readonly ownerId?: string;
 }
 
 export interface TransferStateChangedPayload {
@@ -869,6 +943,8 @@ export interface ScrapCreatedPayload {
   readonly scrapNo: string;
   readonly lines: readonly ScrapLinePayload[];
   readonly note?: string;
+  /** 货主 id。缺省 = 未归属。确认时只扣这个货主的数量。 */
+  readonly ownerId?: string;
 }
 
 export interface ScrapStateChangedPayload {

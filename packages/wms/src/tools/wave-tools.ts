@@ -17,6 +17,7 @@ import {
   WaveOrderTakenError,
   WavePickUnavailableError,
   WaveEffectSplitError,
+  BatchOrderTakenError,
   PickingNoOrdersError,
   WorkflowNotFoundError,
 } from '../errors.js';
@@ -24,6 +25,7 @@ import { allocateCode } from '../numbering/allocate.js';
 import { readWmsSettings } from '../config/wms-settings.js';
 import { resolveTransitionEffect } from '../state/inventory-effect.js';
 import { assertOutboundBuckets, type OutboundBucketLine } from '../state/outbound-guards.js';
+import { orderOwnerId, ownerIdOf } from '../state/owner-policy.js';
 import { planReservations } from '../state/reservation.js';
 import { assertTransition, WORKFLOW_BY_DIRECTION } from '../state/order-state-machine.js';
 import { getWave } from '../queries/wave-queries.js';
@@ -66,6 +68,8 @@ export function createWaveTools(resolveWorkspace: WorkspaceResolver): ToolDefini
         if (!order) throw new OrderNotFoundError(orderNo);
         const taken = ws.waves.activeForOrder(order.id);
         if (taken) throw new WaveOrderTakenError(orderNo, taken.waveNo);
+        const batch = ws.batches.activeForOrder(order.id);
+        if (batch) throw new BatchOrderTakenError(orderNo, batch.batchNo);
         if (order.direction !== 'out' || (order.state !== 'created' && order.state !== 'released')) {
           throw new WaveOrderStateError(orderNo, order.direction === 'out' ? order.state : '入库单');
         }
@@ -148,6 +152,7 @@ export function createWaveTools(resolveWorkspace: WorkspaceResolver): ToolDefini
             locationId: line.locationId,
             batchNo: line.batchNo,
             quantity: line.quantity,
+            ownerId: orderOwnerId(order),
           });
         }
       }
@@ -309,7 +314,7 @@ function members(ws: WmsWorkspace, waveId: string) {
 function mergeBuckets(lines: readonly OutboundBucketLine[]): OutboundBucketLine[] {
   const merged = new Map<string, OutboundBucketLine>();
   for (const line of lines) {
-    const key = `${line.skuId}\u0000${line.locationId}\u0000${line.batchNo}`;
+    const key = `${ownerIdOf(line.ownerId)}\u0000${line.skuId}\u0000${line.locationId}\u0000${line.batchNo}`;
     const hit = merged.get(key);
     if (hit) {
       merged.set(key, { ...hit, quantity: hit.quantity + line.quantity });

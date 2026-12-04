@@ -64,6 +64,19 @@ describe('工具调用人话', () => {
     expect(summary).toBe('做了 2 项（创建商品、开出入库单）');
   });
 
+  it('并行小任务只说件数', () => {
+    const spoken = speakInvocation(
+      inv({
+        toolId: 'tasks.parallel',
+        args: { tasks: [{ id: 'a', request: '查库存' }, { id: 'b', request: '查出库' }] },
+        ok: true,
+        payload: { tasks: [] },
+      }),
+    );
+    expect(spoken.title).toBe('并行做了 2 件小任务');
+    expect(spoken.title).not.toContain('tasks.');
+  });
+
   it('加载工具说明只说组名', () => {
     const spoken = speakInvocation(
       inv({

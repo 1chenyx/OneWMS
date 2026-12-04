@@ -24,6 +24,8 @@ export interface TransferRecord {
   readonly fromWarehouseId: string | null;
   readonly toWarehouseId: string | null;
   readonly note: string | null;
+  /** 货主。未归属时不出现。 */
+  readonly ownerId?: string;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -45,6 +47,7 @@ interface TransferRow {
   from_warehouse_id: string | null;
   to_warehouse_id: string | null;
   note: string | null;
+  owner_id: string;
   created_at: string;
   updated_at: string;
 }
@@ -78,6 +81,7 @@ function rowToRecord(row: TransferRow): TransferRecord {
     fromWarehouseId: row.from_warehouse_id,
     toWarehouseId: row.to_warehouse_id,
     note: row.note,
+    ...(row.owner_id ? { ownerId: row.owner_id } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -97,8 +101,8 @@ export class TransferView {
         if (this.#byIdRaw(p.transferId)) return; // 已应用过（幂等）
         this.db
           .prepare(
-            `INSERT INTO wms_transfer (id, workspace_id, transfer_no, state, from_warehouse_id, to_warehouse_id, note, created_at, updated_at)
-             VALUES (?, ?, ?, 'created', ?, ?, ?, ?, ?)`,
+            `INSERT INTO wms_transfer (id, workspace_id, transfer_no, state, from_warehouse_id, to_warehouse_id, note, owner_id, created_at, updated_at)
+             VALUES (?, ?, ?, 'created', ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             p.transferId,
@@ -107,6 +111,7 @@ export class TransferView {
             p.fromWarehouseId,
             p.toWarehouseId,
             p.note ?? null,
+            p.ownerId ?? '',
             env.createdAt,
             env.createdAt,
           );

@@ -51,6 +51,8 @@ export interface SkuRecord {
   readonly costPrice?: number;
   /** 标准售价（module.price）。缺省 = 没标价 */
   readonly salePrice?: number;
+  /** 固定上架库位。没有时不出现。定向上架的固定库位规则用它。 */
+  readonly putawayLocationId?: string;
   /** 所属商品 id（多规格）：null = 独立商品（不挂 SPU，存量/单规格） */
   readonly productId: string | null;
   /** 规格组合（多规格）：null = 未声明；如 {"颜色":"红","尺码":"S"} */
@@ -78,6 +80,7 @@ interface SkuRow {
   serial_tracked: number;
   cost_price: number | null;
   sale_price: number | null;
+  putaway_location_id: string | null;
   ext_data: string;
   created_at: string;
   updated_at: string;
@@ -133,6 +136,7 @@ function rowToRecord(row: SkuRow): SkuRecord {
     serialTracked: row.serial_tracked === 1,
     ...(row.cost_price != null ? { costPrice: row.cost_price } : {}),
     ...(row.sale_price != null ? { salePrice: row.sale_price } : {}),
+    ...(row.putaway_location_id ? { putawayLocationId: row.putaway_location_id } : {}),
     extData: JSON.parse(row.ext_data) as Record<string, unknown>,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -154,8 +158,8 @@ export class SkuView {
         // sku_code / barcode 唯一冲突不走 OR IGNORE 静默——那是业务冲突，必须显式炸出来
         this.db
           .prepare(
-            `INSERT INTO wms_sku (id, workspace_id, sku_code, barcode, name, product_id, variant_attrs, reorder_point, status, unit, packages, package_barcodes, serial_tracked, cost_price, sale_price, ext_data, created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `INSERT INTO wms_sku (id, workspace_id, sku_code, barcode, name, product_id, variant_attrs, reorder_point, status, unit, packages, package_barcodes, serial_tracked, cost_price, sale_price, putaway_location_id, ext_data, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           )
           .run(
             p.skuId,
@@ -173,6 +177,7 @@ export class SkuView {
             p.serialTracked === true ? 1 : 0,
             p.costPrice ?? null,
             p.salePrice ?? null,
+            p.putawayLocationId ?? null,
             JSON.stringify(p.extData ?? {}),
             env.createdAt,
             env.createdAt,
@@ -195,6 +200,7 @@ export class SkuView {
                serial_tracked = COALESCE(?, serial_tracked),
                cost_price = CASE WHEN ? = 1 THEN ? ELSE cost_price END,
                sale_price = CASE WHEN ? = 1 THEN ? ELSE sale_price END,
+               putaway_location_id = CASE WHEN ? = 1 THEN ? ELSE putaway_location_id END,
                status = COALESCE(?, status),
                ext_data = COALESCE(?, ext_data),
                updated_at = ?
@@ -214,6 +220,8 @@ export class SkuView {
             Object.hasOwn(p, 'costPrice') ? (p.costPrice ?? null) : null,
             Object.hasOwn(p, 'salePrice') ? 1 : 0,
             Object.hasOwn(p, 'salePrice') ? (p.salePrice ?? null) : null,
+            Object.hasOwn(p, 'putawayLocationId') ? 1 : 0,
+            Object.hasOwn(p, 'putawayLocationId') ? (p.putawayLocationId ?? null) : null,
             p.status ?? null,
             p.extData === undefined ? null : JSON.stringify(p.extData),
             env.createdAt,

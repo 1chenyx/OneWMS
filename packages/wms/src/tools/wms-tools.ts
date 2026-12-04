@@ -8,6 +8,7 @@ import { createOrderTools } from './order-tools.js';
 import { createPartnerTools } from './partner-tools.js';
 import { createPickingTools } from './picking-tools.js';
 import { createWaveTools } from './wave-tools.js';
+import { createBatchTools } from './batch-tools.js';
 import { createSkuTools } from './sku-tools.js';
 import { createProductTools } from './product-tools.js';
 import { createStocktakeTools } from './stocktake-tools.js';
@@ -36,6 +37,7 @@ export function createWmsTools(resolveWorkspace: WorkspaceResolver): ToolDefinit
     ...createOrderConflictTools(resolveWorkspace),
     ...createPickingTools(resolveWorkspace),
     ...createWaveTools(resolveWorkspace),
+    ...createBatchTools(resolveWorkspace),
     ...createInventoryTools(resolveWorkspace),
     ...createStocktakeTools(resolveWorkspace),
     ...createTransferTools(resolveWorkspace),
