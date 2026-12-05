@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { App as AntApp, Input, Modal, Table, Typography } from 'antd';
+import { App as AntApp, Input, InputNumber, Modal, Table, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import { api } from '../api/client';
 import type { ReplenishmentSuggestion } from '../api/client';
@@ -22,11 +22,12 @@ export default function ReplenishModal({ open, onClose }: { open: boolean; onClo
     enabled: open,
   });
   const [picked, setPicked] = useState<string[] | null>(null);
+  const [qtyBySku, setQtyBySku] = useState<Record<string, number>>({});
   const orderNoDraft = useDraftNumber(open ? 'order.in' : null);
   const create = useMutation({
-    mutationFn: (input: { skuCodes: string[]; orderNo?: string }) =>
+    mutationFn: (input: { lines: { skuCode: string; quantity: number }[]; orderNo?: string }) =>
       api.createReplenishment({
-        skuCodes: input.skuCodes,
+        lines: input.lines,
         ...(input.orderNo ? { orderNo: input.orderNo } : {}),
       }),
     onSuccess: (created) => {
@@ -42,11 +43,15 @@ export default function ReplenishModal({ open, onClose }: { open: boolean; onClo
   });
 
   useEffect(() => {
-    if (!open) setPicked(null);
+    if (!open) {
+      setPicked(null);
+      setQtyBySku({});
+    }
   }, [open]);
 
   const rows = suggestions.data ?? [];
   const selected = picked ?? rows.map((row) => row.skuCode);
+  const qtyOf = (row: ReplenishmentSuggestion) => qtyBySku[row.skuCode] ?? row.suggestedQty;
 
   const submit = () => {
     if (suggestions.isLoading || suggestions.isError) return;
@@ -55,7 +60,12 @@ export default function ReplenishModal({ open, onClose }: { open: boolean; onClo
       return;
     }
     const orderNo = orderNoDraft.value.trim();
-    create.mutate({ skuCodes: selected, ...(orderNo ? { orderNo } : {}) });
+    create.mutate({
+      lines: rows
+        .filter((row) => selected.includes(row.skuCode))
+        .map((row) => ({ skuCode: row.skuCode, quantity: qtyOf(row) })),
+      ...(orderNo ? { orderNo } : {}),
+    });
   };
 
   const columns: ColumnsType<ReplenishmentSuggestion> = [
@@ -86,22 +96,35 @@ export default function ReplenishModal({ open, onClose }: { open: boolean; onClo
       render: (v: number, row) => fmtQty(v, row.unit),
     },
     {
-      title: '建议数量',
+      title: '数量',
       dataIndex: 'suggestedQty',
       key: 'suggestedQty',
       align: 'right',
+      width: 140,
       onCell: numCell,
-      render: (v: number, row) => fmtQty(v, row.unit),
+      render: (_value: number, row) => (
+        <InputNumber
+          aria-label={`${row.skuCode} 数量`}
+          min={0.001}
+          max={row.suggestedQty}
+          precision={3}
+          value={qtyOf(row)}
+          onChange={(value) => {
+            if (typeof value !== 'number') return;
+            setQtyBySku((prev) => ({ ...prev, [row.skuCode]: value }));
+          }}
+        />
+      ),
     },
   ];
 
   return (
     <Modal
-      title="生成补货单"
+      title="按缺口开入库单"
       open={open}
       onCancel={onClose}
       onOk={submit}
-      okText="生成"
+      okText="开入库单"
       confirmLoading={create.isPending}
       okButtonProps={{ disabled: suggestions.isLoading || rows.length === 0 }}
       width={720}
@@ -118,7 +141,7 @@ export default function ReplenishModal({ open, onClose }: { open: boolean; onClo
         />
       </div>
       <Typography.Paragraph type="secondary" style={{ marginTop: 0 }}>
-        勾选要补的商品。单号已按入库规则填好，可以改。生成的是普通入库单，收货后才会加库存。
+        默认全选，可取消。数量可以改小，不能超过缺口。开出的是普通入库单，收货后才会加库存。
       </Typography.Paragraph>
       {suggestions.isError ? (
         <Typography.Text type="danger">
@@ -126,7 +149,9 @@ export default function ReplenishModal({ open, onClose }: { open: boolean; onClo
         </Typography.Text>
       ) : null}
       {!suggestions.isLoading && !suggestions.isError && rows.length === 0 ? (
-        <Typography.Text>没有需要补的货</Typography.Text>
+        <Typography.Text>
+          没有缺口。没设安全库存，或还没收货的入库已经盖住缺口。要改账用库存调整；不看安全库存的进货，去入库单。
+        </Typography.Text>
       ) : null}
       {rows.length > 0 ? (
         <Table<ReplenishmentSuggestion>

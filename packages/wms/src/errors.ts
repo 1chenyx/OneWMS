@@ -836,6 +836,13 @@ export class ReplenishNotShortError extends CoreError {
   }
 }
 
+/** 指定数量超过当前缺口。不产生事件。 */
+export class ReplenishQtyError extends CoreError {
+  constructor(skuCode: string, suggested: number) {
+    super('WMS_REPLENISH_QTY', `SKU ${skuCode} 的补货数量不能超过缺口 ${suggested}`);
+  }
+}
+
 /** 上架源桶余量不足（该行收货入库的库位/批次余量已被挪用） */
 export class PutawaySourceShortError extends CoreError {
   constructor(skuCode: string, locationCode: string, batchNo: string, needed: number, available: number) {

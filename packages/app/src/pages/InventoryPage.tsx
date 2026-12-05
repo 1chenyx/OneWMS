@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { EditOutlined, LockOutlined } from '@ant-design/icons';
-import { App as AntApp, Button, Card, Checkbox, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Table, Typography } from 'antd';
+import { App as AntApp, Button, Card, Checkbox, Form, Input, InputNumber, Modal, Popconfirm, Select, Space, Table, Tooltip, Typography } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import {
   useAdjustInventory,
   useCreateHold,
   useHolds,
   useInventory,
+  useInventoryBuckets,
   useInventorySlices,
   useLocations,
   useOwners,
@@ -16,7 +17,7 @@ import {
   useWarehouses,
 } from '../api/hooks';
 import { ApiError, api, skuLabel } from '../api/client';
-import type { Gs1ParseResult, Sku } from '../api/client';
+import type { Gs1ParseResult, InventoryBucketRow, Sku } from '../api/client';
 import type { InventoryRow, InventorySliceDetail, InventorySliceRow, InventorySliceView } from '../api/client';
 import { isListPage, rowsOf, useListPage } from '../api/page';
 import type { InventoryListPage } from '../api/wms-api';
@@ -38,7 +39,8 @@ import { downloadCsv, fileStamp, toCsv } from '../lib/csv';
  * 按库位、按批次、按仓库时，同一组排在一起，只显示实物余量。
  * 在按 SKU 上筛了库位、批次、仓库时，同样只显示实物余量。
  * 多货主开着时，合计、冻结和可用量按货主分开。关掉时仍按商品合计。
- * 调整走 wms.inventory.adjust；冻结走 wms.inventory.hold / release。
+ * 调整走 wms.inventory.adjust，对准一库位一批次；冻结走 wms.inventory.hold / release。
+ * 按库位、按批次的行可以直接改这一桶。补货只在未筛选的按 SKU 上，按缺口开入库单。
  * AI 跳转携带的 skuCode 预填过滤框。扫条码或编码打开该 SKU 的调整弹窗。
  */
 export default function InventoryPage() {
@@ -96,7 +98,7 @@ export default function InventoryPage() {
   const loaded = rowsOf(payload);
   const { data: skus } = useSkus();
   const [adjustOpen, setAdjustOpen] = useState(false);
-  const [preset, setPreset] = useState<InventoryRow | null>(null);
+  const [preset, setPreset] = useState<AdjustTarget | null>(null);
   const [holdRow, setHoldRow] = useState<InventoryRow | null>(null);
   const [replenishOpen, setReplenishOpen] = useState(false);
 
@@ -114,23 +116,24 @@ export default function InventoryPage() {
         )
         .filter((r) => (lowOnly ? isLow(r) : true));
 
-  const openAdjust = (row: InventoryRow | null) => {
+  const openAdjust = (row: AdjustTarget | null) => {
     setPreset(row);
     setAdjustOpen(true);
   };
 
   const openSku = (sku: Sku, hint?: string) => {
     if (hint) message.info(hint);
-    const blank = { skuId: sku.id, skuCode: sku.skuCode, name: sku.name, quantity: 0 } as InventoryRow;
+    const blank: AdjustTarget = { skuCode: sku.skuCode, name: sku.name };
     const found = loaded.find((row) => row.skuCode === sku.skuCode);
     if (found || !isListPage(payload)) {
-      openAdjust(found ?? blank);
+      openAdjust(found ? targetFromInventory(found) : blank);
       return;
     }
     void api
       .inventory({ skuCode: sku.skuCode, limit: 1, offset: 0 })
       .then((page) => {
-        openAdjust(page.rows[0] ?? blank);
+        const row = page.rows[0];
+        openAdjust(row ? targetFromInventory(row) : blank);
       })
       .catch((e: unknown) => message.error(e instanceof Error ? e.message : String(e)));
   };
@@ -384,7 +387,7 @@ export default function InventoryPage() {
       key: 'actions',
       render: (_, r) => (
         <Space size={4}>
-          <Button size="small" onClick={() => openAdjust(r)}>
+          <Button size="small" onClick={() => openAdjust(targetFromInventory(r))}>
             调整
           </Button>
           <Button size="small" icon={<LockOutlined />} onClick={() => setHoldRow(r)}>
@@ -500,13 +503,19 @@ export default function InventoryPage() {
                 只看低库存
               </Checkbox>
             )}
-            {replenishOn ? <Button onClick={() => setReplenishOpen(true)}>生成补货单</Button> : null}
+            {replenishOn && !sliced ? (
+              <Tooltip title="按安全库存缺口开一张入库单，收货后才加库存">
+                <Button onClick={() => setReplenishOpen(true)}>按缺口开入库单</Button>
+              </Tooltip>
+            ) : null}
             <Button loading={exporting} onClick={() => doExport('csv')}>导出 CSV</Button>
             <Button loading={exporting} onClick={() => doExport('xlsx')}>导出 Excel</Button>
             <InventorySheetPort reservationOn={reservationOn} priceOn={priceOn} />
-            <Button type="primary" icon={<EditOutlined />} onClick={() => openAdjust(null)}>
-              库存调整
-            </Button>
+            <Tooltip title="直接改某一库位、某一批次上的数量">
+              <Button type="primary" icon={<EditOutlined />} onClick={() => openAdjust(null)}>
+                库存调整
+              </Button>
+            </Tooltip>
           </>
         }
       />
@@ -516,7 +525,14 @@ export default function InventoryPage() {
           <Table<InventorySliceRow>
             className={activeView === 'sku' ? undefined : 'inventory-slice'}
             rowKey="key"
-            columns={sliceColumns(activeView, ownerOn, sliceMarks)}
+            columns={sliceColumns(
+              activeView,
+              ownerOn,
+              sliceMarks,
+              activeView === 'location' || activeView === 'batch'
+                ? (row) => openAdjust(targetFromSlice(activeView, row))
+                : undefined,
+            )}
             dataSource={sliceRows}
             rowClassName={
               activeView === 'sku'
@@ -652,6 +668,162 @@ function ProductIdentity({ row }: { row: InventorySliceRow }) {
   );
 }
 
+/** 调整对准的一桶。锁住的维度用禁用输入，避免库位下拉里没有这一行的编码。 */
+type AdjustTarget = {
+  skuCode: string;
+  name: string;
+  ownerCode?: string;
+  locationCode?: string;
+  lockLocation?: boolean;
+  batchNo?: string;
+  lockBatch?: boolean;
+  batchExpiryDate?: string | null;
+};
+
+function isRealBatch(batchNo: string | null | undefined): boolean {
+  const text = (batchNo ?? '').trim();
+  return text.length > 0 && text !== 'DEFAULT';
+}
+
+function isIsoDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value;
+}
+
+function targetFromInventory(row: InventoryRow): AdjustTarget {
+  return { skuCode: row.skuCode, name: row.name, ownerCode: row.ownerCode };
+}
+
+function targetFromSlice(view: 'location' | 'batch', row: InventorySliceRow): AdjustTarget {
+  const base: AdjustTarget = { skuCode: row.skuCode, name: row.name, ownerCode: row.ownerCode };
+  if (view === 'location') {
+    const only = row.details.length === 1 ? row.details[0] : undefined;
+    return {
+      ...base,
+      locationCode: row.locationCode,
+      lockLocation: true,
+      ...(only && isRealBatch(only.batchNo)
+        ? { batchNo: only.batchNo, batchExpiryDate: only.batchExpiryDate }
+        : {}),
+    };
+  }
+  const locations = new Set(row.details.map((detail) => detail.locationCode));
+  const onlyLocation = locations.size === 1 ? row.details[0] : undefined;
+  return {
+    ...base,
+    batchNo: row.batchNo,
+    lockBatch: true,
+    ...(isRealBatch(row.batchNo) ? { batchExpiryDate: row.batchExpiryDate } : {}),
+    ...(onlyLocation ? { locationCode: onlyLocation.locationCode } : {}),
+  };
+}
+
+function locationFieldValue(preset: AdjustTarget | null): string {
+  const raw = (preset?.locationCode ?? '').trim();
+  return raw || 'DEFAULT';
+}
+
+function batchFieldValue(preset: AdjustTarget | null): string {
+  const raw = (preset?.batchNo ?? '').trim();
+  if (preset?.lockBatch) return raw || 'DEFAULT';
+  return isRealBatch(raw) ? raw : '';
+}
+
+type AdjustBucket = {
+  key: string;
+  locationCode: string;
+  locationName?: string | null;
+  batchNo: string;
+  batchExpiryDate: string | null;
+  quantity: number | null;
+  unit: string | null;
+};
+
+function bucketKey(locationCode: string, batchNo: string): string {
+  return `${locationCode}\u0000${batchNo}`;
+}
+
+function presetBucketKey(preset: AdjustTarget | null): string | null {
+  if (!preset) return null;
+  const locationCode = (preset.locationCode ?? '').trim();
+  const specific =
+    preset.lockLocation === true ||
+    preset.lockBatch === true ||
+    isRealBatch(preset.batchNo) ||
+    (locationCode !== '' && locationCode !== 'DEFAULT');
+  if (!specific) return null;
+  const batchNo = isRealBatch(preset.batchNo) ? preset.batchNo!.trim() : 'DEFAULT';
+  return bucketKey(locationFieldValue(preset), batchNo);
+}
+
+/** 这个 SKU（以及锁住的库位或批次）上，账上还有货的桶。从行进来的那一桶即使账上还没有，也留在列表里。 */
+function adjustBuckets(
+  rows: InventoryBucketRow[],
+  skuCode: string | undefined,
+  ownerOn: boolean,
+  ownerCode: string,
+  preset: AdjustTarget | null,
+  locationNameOf: (code: string) => string | null | undefined,
+): AdjustBucket[] {
+  if (!skuCode) return [];
+  const lockedLocation = preset?.lockLocation ? locationFieldValue(preset) : '';
+  const lockedBatch = preset?.lockBatch ? (isRealBatch(preset.batchNo) ? preset.batchNo!.trim() : 'DEFAULT') : '';
+  const list: AdjustBucket[] = [];
+  for (const row of rows) {
+    if (row.skuCode !== skuCode || row.quantity <= 0) continue;
+    if (ownerOn && (row.ownerCode ?? '') !== ownerCode) continue;
+    if (lockedLocation && row.locationCode !== lockedLocation) continue;
+    if (lockedBatch && row.batchNo !== lockedBatch) continue;
+    list.push({
+      key: bucketKey(row.locationCode, row.batchNo),
+      locationCode: row.locationCode,
+      locationName: locationNameOf(row.locationCode),
+      batchNo: row.batchNo,
+      batchExpiryDate: row.batchExpiryDate,
+      quantity: row.quantity,
+      unit: row.unit,
+    });
+  }
+  const pinned = presetBucketKey(preset);
+  if (pinned && preset && !list.some((item) => item.key === pinned)) {
+    const batchNo = isRealBatch(preset.batchNo) ? preset.batchNo!.trim() : 'DEFAULT';
+    const locationCode = locationFieldValue(preset);
+    list.unshift({
+      key: pinned,
+      locationCode,
+      locationName: locationNameOf(locationCode),
+      batchNo,
+      batchExpiryDate: preset.batchExpiryDate ?? null,
+      quantity: null,
+      unit: null,
+    });
+  }
+  list.sort((a, b) => {
+    const location = bucketSortKey(a.locationCode).localeCompare(bucketSortKey(b.locationCode));
+    if (location !== 0) return location;
+    return bucketSortKey(a.batchNo).localeCompare(bucketSortKey(b.batchNo));
+  });
+  return list;
+}
+
+function bucketSortKey(code: string): string {
+  return !code || code === 'DEFAULT' ? '' : code;
+}
+
+function bucketLocationLabel(bucket: AdjustBucket): string {
+  if (bucket.locationCode === 'DEFAULT') return '默认库位';
+  if (bucket.locationName && bucket.locationName !== bucket.locationCode) {
+    return `${bucket.locationCode} · ${bucket.locationName}`;
+  }
+  return bucket.locationCode;
+}
+
+function bucketBatchLabel(bucket: AdjustBucket): string {
+  if (!bucket.batchNo || bucket.batchNo === 'DEFAULT') return '默认批次';
+  return bucket.batchExpiryDate ? `${bucket.batchNo} · ${bucket.batchExpiryDate}` : bucket.batchNo;
+}
+
 function ownerColumn<T extends { ownerCode?: string }>(): ColumnsType<T>[number] {
   return {
     title: '货主',
@@ -660,10 +832,26 @@ function ownerColumn<T extends { ownerCode?: string }>(): ColumnsType<T>[number]
   };
 }
 
+function sliceAdjustColumn(onAdjust: (row: InventorySliceRow) => void): ColumnsType<InventorySliceRow>[number] {
+  return {
+    title: '操作',
+    key: 'actions',
+    width: 88,
+    render: (_, row) => (
+      <Tooltip title="直接改这一桶的数量">
+        <Button size="small" onClick={() => onAdjust(row)}>
+          调整
+        </Button>
+      </Tooltip>
+    ),
+  };
+}
+
 function sliceColumns(
   view: InventorySliceView,
   ownerOn: boolean,
   marks: SliceGroupMark[],
+  onAdjust?: (row: InventorySliceRow) => void,
 ): ColumnsType<InventorySliceRow> {
   const followAt = (index: number | undefined) => index != null && marks[index] === 'follow';
   const dimCell = (_row: InventorySliceRow, index?: number) => ({
@@ -698,6 +886,7 @@ function sliceColumns(
       productColumn,
       ...owner,
       quantityColumn,
+      ...(onAdjust ? [sliceAdjustColumn(onAdjust)] : []),
     ];
   }
   if (view === 'batch') {
@@ -720,6 +909,7 @@ function sliceColumns(
       productColumn,
       ...owner,
       quantityColumn,
+      ...(onAdjust ? [sliceAdjustColumn(onAdjust)] : []),
     ];
   }
   if (view === 'warehouse') {
@@ -943,10 +1133,88 @@ function splitSerialText(text: string | undefined): string[] {
     .filter((part) => part.length > 0);
 }
 
+function AdjustBucketList({
+  buckets,
+  selectedKey,
+  fresh,
+  freshLabel,
+  onPick,
+  onFresh,
+}: {
+  buckets: AdjustBucket[];
+  selectedKey: string | null;
+  fresh: boolean;
+  freshLabel: string | null;
+  onPick: (bucket: AdjustBucket) => void;
+  onFresh: () => void;
+}) {
+  const [filter, setFilter] = useState('');
+  const needle = filter.trim().toLowerCase();
+  const shown = needle
+    ? buckets.filter((bucket) =>
+        `${bucket.locationCode} ${bucket.locationName ?? ''} ${bucket.batchNo} ${bucket.batchExpiryDate ?? ''}`
+          .toLowerCase()
+          .includes(needle),
+      )
+    : buckets;
+  return (
+    <div>
+      {buckets.length > 1 ? (
+        <Input
+          allowClear
+          aria-label="筛选库位或批次"
+          placeholder="筛选库位或批次"
+          value={filter}
+          onChange={(event) => setFilter(event.target.value)}
+          style={{ marginBottom: 8 }}
+        />
+      ) : null}
+      {shown.length > 0 ? (
+        <div className="adjust-buckets">
+          {shown.map((bucket) => {
+            const on = !fresh && selectedKey === bucket.key;
+            return (
+              <button
+                type="button"
+                key={bucket.key}
+                className={on ? 'adjust-bucket is-on' : 'adjust-bucket'}
+                aria-pressed={on}
+                onClick={() => onPick(bucket)}
+              >
+                <span className="adjust-bucket-main">
+                  <span className="inventory-id-code">{bucketLocationLabel(bucket)}</span>
+                  <span className="inventory-id-name">{bucketBatchLabel(bucket)}</span>
+                </span>
+                <span className="adjust-bucket-qty">
+                  {bucket.quantity == null ? '还没有货' : `现有 ${fmtQty(bucket.quantity, bucket.unit)}`}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      ) : buckets.length > 0 ? (
+        <Typography.Text type="secondary">没有对得上的桶</Typography.Text>
+      ) : null}
+      {freshLabel ? (
+        <button
+          type="button"
+          className={fresh ? 'adjust-bucket is-on' : 'adjust-bucket'}
+          aria-pressed={fresh}
+          onClick={onFresh}
+        >
+          {freshLabel}
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * 手工调整表单：delta 正数入库、负数出库；库存不可为负由服务端护栏兜底。
- * preset = 从行内进入（SKU 锁定）；null = 从顶部进入（SKU 下拉自选——空库存可录期初）。
- * 数量变化认「20」「-5」「-1箱」：包装写法在提交前折成基本单位（服务端 delta 恒按基本单位计）。
+ * 扣库存从已有的库位和批次里点。加库存可以点已有的一桶，也可以记到新批次。
+ * 从按库位、按批次进来时，那一维锁住，另一维仍在已有的桶里点。
+ * 数量变化认「20」「-5」「-1箱」：包装写法在提交前折成基本单位。
+ * 库位、批次留在 DEFAULT 时不下发。真批次且正数入库时可以填效期。
  * module.serial 开启时可以填写序列号；关掉时不出现，空着也不下发。
  */
 function AdjustModal({
@@ -956,7 +1224,7 @@ function AdjustModal({
   onClose,
 }: {
   open: boolean;
-  preset: InventoryRow | null;
+  preset: AdjustTarget | null;
   ownerOn: boolean;
   onClose: () => void;
 }) {
@@ -965,31 +1233,133 @@ function AdjustModal({
   const adjust = useAdjustInventory();
   const { data: skus } = useSkus();
   const { data: owners } = useOwners(ownerOn);
+  const { data: locations } = useLocations();
+  const bucketQuery = useInventoryBuckets(open);
   const snapshot = useProfileSnapshot();
   const serialOn = snapshot.data?.modules['module.serial']?.enabled === true;
   const activeOwners = (owners ?? []).filter((item) => item.status !== 'archived');
   const lockedOwner = preset?.ownerCode;
-  // useWatch 首帧为 undefined：从行内进入时用 preset 的 SKU 兜底
+  const [pickedKey, setPickedKey] = useState<string | null>(() => presetBucketKey(preset));
+  const [fresh, setFresh] = useState(false);
+  const [seenSku, setSeenSku] = useState(preset?.skuCode ?? '');
+  // useWatch 首帧为 undefined：从行内进入时用 preset 兜底
   const watchedCode = Form.useWatch('skuCode', form) ?? preset?.skuCode;
+  const watchedBatch = Form.useWatch('batchNo', form) as string | undefined;
+  const watchedDelta = Form.useWatch('delta', form) as string | undefined;
+  const watchedOwner = Form.useWatch('ownerCode', form) as string | undefined;
+  if ((watchedCode ?? '') !== seenSku) {
+    setSeenSku(watchedCode ?? '');
+    setPickedKey(preset?.skuCode === watchedCode ? presetBucketKey(preset) : null);
+    setFresh(false);
+  }
   const sku = (skus ?? []).find((s) => s.skuCode === watchedCode);
+  const ownerCode = lockedOwner || watchedOwner || '';
+  const parsedDelta = parseDeltaText(String(watchedDelta ?? '').trim(), sku);
+  const deducting = parsedDelta != null && parsedDelta < 0;
+  const usingFresh = fresh && !deducting;
+  const choices = adjustBuckets(
+    bucketQuery.data ?? [],
+    watchedCode,
+    ownerOn,
+    ownerCode,
+    preset,
+    (code) => locations?.find((location) => location.locationCode === code)?.name,
+  );
+  const stocked = choices.filter((bucket) => (bucket.quantity ?? 0) > 0);
+  const selectedKey = usingFresh
+    ? null
+    : deducting
+      ? pickedKey && choices.some((bucket) => bucket.key === pickedKey)
+        ? pickedKey
+        : stocked.length === 1
+          ? stocked[0]!.key
+          : null
+      : pickedKey;
+  const activeChoice = selectedKey ? (choices.find((bucket) => bucket.key === selectedKey) ?? null) : null;
+  const showExpiry = usingFresh && !preset?.lockBatch && parsedDelta != null && parsedDelta > 0 && isRealBatch(watchedBatch);
+  const freshLabel = !watchedCode || deducting
+    ? null
+    : preset?.lockLocation
+      ? '这一库位加新批次'
+      : preset?.lockBatch
+        ? '加到别的库位'
+        : '加到新批次';
+  const locationOptions = [
+    { value: 'DEFAULT', label: 'DEFAULT · 默认库位' },
+    ...(locations ?? []).map((location) => ({
+      value: location.locationCode,
+      label:
+        location.name && location.name !== location.locationCode
+          ? `${location.locationCode} · ${location.name}`
+          : location.locationCode,
+    })),
+  ];
+  const lead = !watchedCode
+    ? '先选商品。正数入库，负数出库。'
+    : deducting && !activeChoice
+      ? choices.length === 0
+        ? '没有可以扣的库存。'
+        : '扣库存要点已有的一桶。'
+      : usingFresh
+        ? '记到新的库位和批次。正数入库。'
+        : activeChoice
+          ? `${activeChoice.quantity == null ? '这一桶现在没有货' : `这一桶现在 ${fmtQty(activeChoice.quantity, activeChoice.unit)}`}。正数入库，负数出库。`
+          : '没选的话记到默认库位、默认批次。点下面的一桶，就改那一桶。';
 
-  const submit = async (values: { skuCode: string; delta: string; reason?: string; serials?: string; ownerCode?: string }) => {
+  const submit = async (values: {
+    skuCode: string;
+    delta: string;
+    reason?: string;
+    serials?: string;
+    ownerCode?: string;
+    locationCode?: string;
+    batchNo?: string;
+    batchExpiryDate?: string;
+  }) => {
     const serials = splitSerialText(values.serials);
     const target = (skus ?? []).find((s) => s.skuCode === values.skuCode);
     const delta = parseDeltaText(values.delta, target);
     if (delta === null || delta === 0) return; // 校验已拦，这里只兜类型
-    const ownerCode = lockedOwner || values.ownerCode;
-    if (ownerOn && delta > 0 && !ownerCode) {
+    const writeOwner = lockedOwner || values.ownerCode;
+    if (ownerOn && delta > 0 && !writeOwner) {
       message.warning('先选择货主');
       return;
     }
+    let writeLocation = 'DEFAULT';
+    let writeBatch = '';
+    let expiry = '';
+    if (delta < 0) {
+      if (!activeChoice) {
+        message.warning(choices.length === 0 ? '没有可以扣的库存' : '扣库存要选已有的一桶');
+        return;
+      }
+      if (activeChoice.quantity != null && -delta > activeChoice.quantity) {
+        message.warning(`这一桶只有 ${fmtQty(activeChoice.quantity, activeChoice.unit)}，不够扣`);
+        return;
+      }
+      writeLocation = activeChoice.locationCode;
+      writeBatch = activeChoice.batchNo;
+    } else if (usingFresh) {
+      writeLocation = preset?.lockLocation
+        ? locationFieldValue(preset)
+        : String(values.locationCode ?? '').trim() || 'DEFAULT';
+      writeBatch = preset?.lockBatch ? (isRealBatch(preset.batchNo) ? preset.batchNo!.trim() : '') : String(values.batchNo ?? '').trim();
+      expiry = String(values.batchExpiryDate ?? '').trim();
+    } else if (activeChoice) {
+      writeLocation = activeChoice.locationCode;
+      writeBatch = activeChoice.batchNo;
+    }
+    const realBatch = isRealBatch(writeBatch) ? writeBatch : '';
     try {
       const r = await adjust.mutateAsync({
         skuCode: values.skuCode,
         delta,
         reason: values.reason || undefined,
         ...(serials.length > 0 ? { serials } : {}),
-        ...(ownerOn && ownerCode ? { ownerCode } : {}),
+        ...(ownerOn && writeOwner ? { ownerCode: writeOwner } : {}),
+        ...(writeLocation && writeLocation !== 'DEFAULT' ? { locationCode: writeLocation } : {}),
+        ...(realBatch ? { batchNo: realBatch } : {}),
+        ...(realBatch && delta > 0 && expiry ? { batchExpiryDate: expiry } : {}),
       });
       message.success(`${r.skuCode} 调整后余量：${r.quantity}`);
       onClose();
@@ -1005,18 +1375,24 @@ function AdjustModal({
       onCancel={onClose}
       onOk={() => form.submit()}
       confirmLoading={adjust.isPending}
+      width={560}
       destroyOnHidden
     >
-      {preset ? (
-        <Typography.Text type="secondary" style={{ display: 'block', marginBottom: 16 }}>
-          当前余量 {preset.quantity}。正数 = 入库，负数 = 出库。
-        </Typography.Text>
-      ) : null}
+      <Typography.Text type="secondary" style={{ display: 'block', marginBottom: 16 }}>
+        {lead}
+      </Typography.Text>
       <Form
         form={form}
         layout="vertical"
         onFinish={submit}
-        initialValues={preset ? { skuCode: preset.skuCode } : undefined}
+        initialValues={{
+          ...(preset ? { skuCode: preset.skuCode } : {}),
+          locationCode: locationFieldValue(preset),
+          batchNo: batchFieldValue(preset),
+          ...(isRealBatch(preset?.batchNo) && preset?.batchExpiryDate
+            ? { batchExpiryDate: preset.batchExpiryDate }
+            : {}),
+        }}
       >
         <Form.Item name="skuCode" label="SKU" rules={[{ required: true, message: '请选择 SKU' }]}>
           <Select
@@ -1062,6 +1438,67 @@ function AdjustModal({
             />
           </Form.Item>
         ) : null}
+        {watchedCode ? (
+          <>
+            {preset?.lockLocation ? (
+              <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
+                库位 {locationFieldValue(preset)} 已锁定，下面选这一位上的批次。
+              </Typography.Paragraph>
+            ) : null}
+            {preset?.lockBatch ? (
+              <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
+                批次 {isRealBatch(preset.batchNo) ? preset.batchNo : '默认批次'} 已锁定，下面选有这批货的库位。
+              </Typography.Paragraph>
+            ) : null}
+            <AdjustBucketList
+              key={`${watchedCode}:${ownerCode}`}
+              buckets={choices}
+              selectedKey={selectedKey}
+              fresh={usingFresh}
+              freshLabel={freshLabel}
+              onPick={(bucket) => {
+                setFresh(false);
+                setPickedKey(bucket.key);
+              }}
+              onFresh={() => {
+                setFresh(true);
+                form.setFieldsValue({
+                  locationCode: preset?.lockLocation ? locationFieldValue(preset) : 'DEFAULT',
+                  batchNo: preset?.lockBatch ? batchFieldValue(preset) : '',
+                  batchExpiryDate: undefined,
+                });
+              }}
+            />
+          </>
+        ) : null}
+        <Form.Item name="locationCode" label="库位" hidden={!usingFresh || preset?.lockLocation === true}>
+          <Select showSearch optionFilterProp="label" options={locationOptions} />
+        </Form.Item>
+        <Form.Item
+          name="batchNo"
+          label="批次"
+          hidden={!usingFresh || preset?.lockBatch === true}
+          extra={usingFresh && !preset?.lockBatch ? '留空则记到 DEFAULT' : undefined}
+        >
+          <Input placeholder="留空则记到 DEFAULT" />
+        </Form.Item>
+        <Form.Item
+          name="batchExpiryDate"
+          label="效期"
+          hidden={!showExpiry}
+          rules={[
+            {
+              validator: (_, value) => {
+                if (!showExpiry) return Promise.resolve();
+                const text = String(value ?? '').trim();
+                if (!text) return Promise.resolve();
+                return isIsoDate(text) ? Promise.resolve() : Promise.reject(new Error('效期要写成 YYYY-MM-DD'));
+              },
+            },
+          ]}
+        >
+          <Input placeholder="YYYY-MM-DD" />
+        </Form.Item>
         <Form.Item
           name="delta"
           label="数量变化"

@@ -341,6 +341,7 @@ export {
   ReportDisabledError,
   ReplenishEmptyError,
   ReplenishNotShortError,
+  ReplenishQtyError,
   WarehouseDisabledError,
   WarehouseAlreadyExistsError,
   WarehouseNotFoundError,

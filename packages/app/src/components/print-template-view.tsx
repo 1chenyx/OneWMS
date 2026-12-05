@@ -326,20 +326,6 @@ function boxStyle(placed: PlacedItem, pxPerMm: number | undefined): CSSPropertie
   };
 }
 
-function editorGrid(pxPerMm: number): CSSProperties {
-  const fine = `${pxPerMm * 5}px ${pxPerMm * 5}px`;
-  const coarse = `${pxPerMm * 10}px ${pxPerMm * 10}px`;
-  return {
-    backgroundImage: [
-      'linear-gradient(to right, rgba(23, 23, 23, 0.07) 1px, transparent 1px)',
-      'linear-gradient(to bottom, rgba(23, 23, 23, 0.07) 1px, transparent 1px)',
-      'linear-gradient(to right, rgba(23, 23, 23, 0.16) 1px, transparent 1px)',
-      'linear-gradient(to bottom, rgba(23, 23, 23, 0.16) 1px, transparent 1px)',
-    ].join(','),
-    backgroundSize: [fine, fine, coarse, coarse].join(','),
-  };
-}
-
 export function PaperFace({
   template,
   doc,
@@ -350,7 +336,6 @@ export function PaperFace({
   paperRef,
   labelCell,
   onTableChange,
-  grid,
   overlay,
 }: {
   template: PrintTemplate;
@@ -364,8 +349,6 @@ export function PaperFace({
   labelCell?: boolean;
   /** 编辑器里改明细列。打印不传 */
   onTableChange?: (next: TableItem) => void;
-  /** 编辑器里的 5 mm 网格。打印不传 */
-  grid?: boolean;
   /** 盖在纸上的编辑层，例如双击后的文字框。打印不传 */
   overlay?: ReactNode;
 }) {
@@ -399,7 +382,6 @@ export function PaperFace({
         boxShadow: pxPerMm ? '0 8px 24px rgba(23, 23, 23, 0.12)' : undefined,
         border: labelCell && !pxPerMm ? '1px dashed #d9d9d9' : undefined,
         flex: 'none',
-        ...(grid && pxPerMm ? editorGrid(pxPerMm) : null),
       }}
     >
       {pxPerMm ? (

@@ -183,7 +183,6 @@ export function PrintDesigner({
   const [pxPerMm, setPxPerMm] = useState(() => (isLabelKind(template.kind) ? 6 : 2.6));
   const [pastCount, setPastCount] = useState(0);
   const [futureCount, setFutureCount] = useState(0);
-  const [grid, setGrid] = useState(true);
   const [snap, setSnap] = useState(true);
   const [dropHot, setDropHot] = useState(false);
   const [target, setTarget] = useState<HTMLElement | null>(null);
@@ -570,7 +569,6 @@ export function PrintDesigner({
           <span className="print-zoom" aria-label="缩放比例">{zoomPct}%</span>
           <Button size="small" disabled={locked || pxPerMm >= 12} onClick={() => zoomBy(1)}>放大</Button>
           <Button size="small" disabled={locked} onClick={fitPaper}>适应</Button>
-          <Button size="small" type={grid ? 'primary' : 'default'} aria-pressed={grid} disabled={locked} onClick={() => setGrid((value) => !value)}>网格</Button>
           <Button size="small" type={snap ? 'primary' : 'default'} aria-pressed={snap} disabled={locked} title="拖动时贴到 1 毫米" onClick={() => setSnap((value) => !value)}>吸附</Button>
         </div>
         <span className="print-tool-sep" aria-hidden />
@@ -700,7 +698,6 @@ export function PrintDesigner({
                   onSelect={locked ? undefined : choose}
                   testId="print-layout-preview"
                   paperRef={paperRef}
-                  grid={grid}
                   overlay={overlay}
                   onTableChange={locked ? undefined : (next) => commit(replaceItem(template, next))}
                 />

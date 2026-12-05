@@ -9,6 +9,7 @@ import {
   ReplenishDisabledError,
   ReplenishEmptyError,
   ReplenishNotShortError,
+  ReplenishQtyError,
   SkuNotFoundError,
   WmsDomain,
 } from '../src/index.js';
@@ -194,6 +195,58 @@ describe('module.replenish', () => {
     expect(qty()).toBe(4);
     await ws.tools.invoke('wms.order.transition', { orderNo: 'REP-1', to: 'received' });
     expect(qty()).toBe(10);
+  });
+
+  it('lines 可以改小，不能超过缺口，空数量和重复行拒绝且不落事件', async () => {
+    await ws.tools.invoke('wms.inventory.adjust', { skuCode: 'A-1', delta: 4, reason: '期初' });
+    expect(suggested('A-1')).toBe(6);
+
+    const before = ws.events.count();
+    await expect(
+      ws.tools.invoke('wms.replenish.create', { lines: [{ skuCode: 'A-1', quantity: 7 }] }),
+    ).rejects.toThrow(ReplenishQtyError);
+    await expect(ws.tools.invoke('wms.replenish.create', { lines: [] })).rejects.toThrow(ReplenishEmptyError);
+    await expect(
+      ws.tools.invoke('wms.replenish.create', { lines: [{ skuCode: 'A-1', quantity: 0 }] }),
+    ).rejects.toThrow(/正数/);
+    await expect(
+      ws.tools.invoke('wms.replenish.create', {
+        skuCodes: ['A-1'],
+        lines: [{ skuCode: 'A-1', quantity: 2 }],
+      }),
+    ).rejects.toThrow(/只能传一个/);
+    await expect(
+      ws.tools.invoke('wms.replenish.create', {
+        lines: [
+          { skuCode: 'A-1', quantity: 1 },
+          { skuCode: 'A-1', quantity: 1 },
+        ],
+      }),
+    ).rejects.toThrow(/重复/);
+    await expect(ws.tools.invoke('wms.replenish.create', { lines: [{ skuCode: 'Z-9', quantity: 1 }] })).rejects.toThrow(
+      SkuNotFoundError,
+    );
+    expect(ws.events.count()).toBe(before);
+    expect(ws.orders.list('in')).toHaveLength(0);
+
+    const created = (await ws.tools.invoke('wms.replenish.create', {
+      orderNo: 'REP-PART',
+      lines: [{ skuCode: 'A-1', quantity: 2 }],
+    })) as { lines: { skuCode: string; quantity: number }[] };
+    expect(created.lines).toEqual([{ skuCode: 'A-1', quantity: 2 }]);
+    expect(ws.orders.lines(ws.orders.byNo('REP-PART')!.id)[0]).toMatchObject({
+      quantity: 2,
+      locationId: DEFAULT_LOCATION_ID,
+      batchNo: DEFAULT_BATCH_NO,
+    });
+    expect(qty()).toBe(4);
+    expect(suggested('A-1')).toBe(4);
+
+    const covered = ws.events.count();
+    await expect(
+      ws.tools.invoke('wms.replenish.create', { lines: [{ skuCode: 'A-1', quantity: 5 }] }),
+    ).rejects.toThrow(ReplenishQtyError);
+    expect(ws.events.count()).toBe(covered);
   });
 
   it('供应商写入单据；客户和未知往来单位拒绝且不开单', async () => {

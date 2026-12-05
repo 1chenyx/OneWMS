@@ -149,6 +149,15 @@ const colaSku = {
 
 /** useSkus 的数据源：默认固定清单；用例里可换成含包装换算的清单，beforeEach 复位 */
 let skusData: readonly unknown[] = skusFixture;
+let bucketsData: {
+  skuCode: string;
+  name: string;
+  unit: string | null;
+  locationCode: string;
+  batchNo: string;
+  batchExpiryDate: string | null;
+  quantity: number;
+}[] = [];
 
 /** useProducts 的数据源：SkuFormModal 继承展示用；默认空（多数用例不挂商品） */
 let productsData: readonly unknown[] = [];
@@ -284,7 +293,7 @@ vi.mock('../src/api/hooks', () => ({
   useDismissConflict: () => ({ mutate: dismissConflictMock, mutateAsync: vi.fn(), isPending: false }),
   useLocations: () => ({ isLoading: false, data: [] }),
   useOwners: () => ({ isLoading: false, data: [] }),
-  useInventoryBuckets: () => ({ isLoading: false, data: [] }),
+  useInventoryBuckets: () => ({ isLoading: false, data: bucketsData }),
   useInventory: () => ({
     isLoading: false,
     data: reservationEnabled
@@ -397,6 +406,7 @@ afterEach(() => {
   warehouseEnabled = false;
   putawayEnabled = false;
   pickingEnabled = false;
+  bucketsData = [];
   ordersFixture[0]!.state = 'created';
   ordersFixture[0]!.direction = 'in';
   ordersFixture[0]!.orderNo = 'IN-20261030-1';
@@ -853,6 +863,17 @@ describe('InventoryPage：清单与调整', () => {
 
   it('箱码：扫箱码定位到 SKU 并打开调整弹窗，数量变化认「-1箱」折基本单位', async () => {
     skusData = [...skusFixture, { ...colaSku, packageBarcodes: { 箱: '690BOX' } }];
+    bucketsData = [
+      {
+        skuCode: 'C-3',
+        name: '可乐',
+        unit: '瓶',
+        locationCode: 'DEFAULT',
+        batchNo: 'DEFAULT',
+        batchExpiryDate: null,
+        quantity: 48,
+      },
+    ];
     adjustMock.mockResolvedValue({ skuCode: 'C-3', quantity: 0 });
     // 690BOX 不是 GS1。解析返回 plain 后，页面仍按箱码去对。
     const parse = vi.spyOn(api, 'gs1Parse').mockResolvedValue({ ok: true, kind: 'plain' });
@@ -970,11 +991,29 @@ describe('InventoryPage：清单与调整', () => {
     expect(screen.getByText('A-01')).toBeInTheDocument();
     expect(screen.getByText('一号架')).toBeInTheDocument();
     expect(screen.getByText('12 个')).toBeInTheDocument();
-    expect(within(screen.getByText('A-1').closest('tr')!).queryByRole('button', { name: '调整' })).not.toBeInTheDocument();
+    const row = screen.getByText('A-1').closest('tr')!;
+    expect(within(row).getByRole('button', { name: '调整' })).toBeInTheDocument();
 
     await user.click(document.querySelector('.ant-table-row-expand-icon')!);
     expect(screen.getByText('B1')).toBeInTheDocument();
     expect(screen.getByText('2027-01-01')).toBeInTheDocument();
+
+    await user.click(within(row).getByRole('button', { name: '调整' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText(/库位 A-01 已锁定/)).toBeInTheDocument();
+    const picked = within(dialog).getByRole('button', { pressed: true });
+    expect(picked).toHaveTextContent('A-01');
+    expect(picked).toHaveTextContent('B1');
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
+
+    await user.click(screen.getByText('按批次'));
+    const batchRow = screen.getByText('A-1').closest('tr')!;
+    await user.click(within(batchRow).getByRole('button', { name: '调整' }));
+    const batchDialog = await screen.findByRole('dialog');
+    expect(within(batchDialog).getByText(/批次 B1 已锁定/)).toBeInTheDocument();
+    const locked = within(batchDialog).getByRole('button', { pressed: true });
+    expect(locked).toHaveTextContent('B1');
+    expect(locked).toHaveTextContent('A-01');
   });
 
   it('按 SKU 时筛了库位，也改成实物余量', async () => {
@@ -985,6 +1024,7 @@ describe('InventoryPage：清单与调整', () => {
     await user.click(await screen.findByText('DEFAULT · 默认库位'));
     expect(screen.queryByText('可用量')).not.toBeInTheDocument();
     expect(screen.getByText('12 个')).toBeInTheDocument();
+    expect(within(screen.getByText('A-1').closest('tr')!).queryByRole('button', { name: '调整' })).not.toBeInTheDocument();
   });
 
   it('多仓打开时可以按仓库看合计', async () => {
@@ -996,6 +1036,84 @@ describe('InventoryPage：清单与调整', () => {
     expect(screen.getByText('WH-1 · 一号仓')).toBeInTheDocument();
     expect(screen.getByText('4 个')).toBeInTheDocument();
     expect(screen.queryByText('可用量')).not.toBeInTheDocument();
+    expect(within(screen.getByText('A-1').closest('tr')!).queryByRole('button', { name: '调整' })).not.toBeInTheDocument();
+  });
+
+  it('调整写到具体批次时带上效期', async () => {
+    adjustMock.mockResolvedValueOnce({ skuCode: 'A-1', quantity: 50 });
+    const user = userEvent.setup();
+    render(wrap(<InventoryPage />));
+
+    await user.click(within(screen.getByText('A-1').closest('tr')!).getByRole('button', { name: '调整' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.click(within(dialog).getByRole('button', { name: '加到新批次' }));
+    await user.type(within(dialog).getByLabelText('批次'), 'B9');
+    await user.type(within(dialog).getByLabelText('数量变化'), '20');
+    const expiry = await within(dialog).findByLabelText('效期');
+    await user.type(expiry, '2027-03-01');
+    await user.type(within(dialog).getByLabelText(/原因/), '盘点');
+    await user.click(within(dialog).getByRole('button', { name: 'OK' }));
+    await waitFor(() =>
+      expect(adjustMock).toHaveBeenCalledWith({
+        skuCode: 'A-1',
+        delta: 20,
+        reason: '盘点',
+        batchNo: 'B9',
+        batchExpiryDate: '2027-03-01',
+      }),
+    );
+  });
+
+  it('扣库存要从已有的桶里点，不够扣的不提交', async () => {
+    bucketsData = [
+      {
+        skuCode: 'A-1',
+        name: '螺丝',
+        unit: '个',
+        locationCode: 'A-01',
+        batchNo: 'B1',
+        batchExpiryDate: '2027-01-01',
+        quantity: 4,
+      },
+      {
+        skuCode: 'A-1',
+        name: '螺丝',
+        unit: '个',
+        locationCode: 'DEFAULT',
+        batchNo: 'DEFAULT',
+        batchExpiryDate: null,
+        quantity: 9,
+      },
+    ];
+    adjustMock.mockResolvedValueOnce({ skuCode: 'A-1', quantity: 1 });
+    const user = userEvent.setup();
+    render(wrap(<InventoryPage />));
+
+    await user.click(within(screen.getByText('A-1').closest('tr')!).getByRole('button', { name: '调整' }));
+    const dialog = await screen.findByRole('dialog');
+    await user.type(within(dialog).getByLabelText('数量变化'), '-5');
+    await user.click(within(dialog).getByRole('button', { name: 'OK' }));
+    expect(await screen.findByText('扣库存要选已有的一桶')).toBeInTheDocument();
+    expect(adjustMock).not.toHaveBeenCalled();
+
+    await user.click(within(dialog).getByRole('button', { name: /B1/ }));
+    await user.click(within(dialog).getByRole('button', { name: 'OK' }));
+    expect(await screen.findByText('这一桶只有 4 个，不够扣')).toBeInTheDocument();
+    expect(adjustMock).not.toHaveBeenCalled();
+
+    const delta = within(dialog).getByLabelText('数量变化');
+    await user.clear(delta);
+    await user.type(delta, '-3');
+    await user.click(within(dialog).getByRole('button', { name: 'OK' }));
+    await waitFor(() =>
+      expect(adjustMock).toHaveBeenCalledWith({
+        skuCode: 'A-1',
+        delta: -3,
+        reason: undefined,
+        locationCode: 'A-01',
+        batchNo: 'B1',
+      }),
+    );
   });
 });
 

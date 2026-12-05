@@ -1411,7 +1411,13 @@ export const wmsApi = {
     }),
   /** 补货建议。模块关闭时 400。空数组表示现在没有缺口。 */
   replenishment: () => request<ReplenishmentSuggestion[]>('/api/replenishment'),
-  createReplenishment: (body: { skuCodes?: string[]; partnerCode?: string; note?: string; orderNo?: string }) =>
+  createReplenishment: (body: {
+    skuCodes?: string[];
+    lines?: { skuCode: string; quantity: number }[];
+    partnerCode?: string;
+    note?: string;
+    orderNo?: string;
+  }) =>
     request<{ orderId: string; orderNo: string; state: string; lines: { skuCode: string; quantity: number }[] }>(
       '/api/replenishment',
       { method: 'POST', body: JSON.stringify(body) },
@@ -1576,7 +1582,16 @@ export const wmsApi = {
         rule: string;
       }[];
     }>(`/api/orders/${encodeURIComponent(orderNo)}/putaway-plan`),
-  adjustInventory: (body: { skuCode: string; delta: number; reason?: string; serials?: string[]; ownerCode?: string }) =>
+  adjustInventory: (body: {
+    skuCode: string;
+    delta: number;
+    reason?: string;
+    serials?: string[];
+    ownerCode?: string;
+    locationCode?: string;
+    batchNo?: string;
+    batchExpiryDate?: string;
+  }) =>
     request<{ skuCode: string; quantity: number }>('/api/inventory/adjust', {
       method: 'POST',
       body: JSON.stringify(body),
